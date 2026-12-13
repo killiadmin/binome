@@ -1,0 +1,100 @@
+{
+  "results": [
+    {
+      "ok": true,
+      "id": "A7",
+      "message": "lancement : la page du joueur bascule sur la partie"
+    },
+    {
+      "ok": true,
+      "id": "X5",
+      "message": "« suivant » : retour sur la partie, écran du vote affiché"
+    },
+    {
+      "ok": true,
+      "id": "N10",
+      "message": "deux onglets du même joueur : la question s'affiche dans les deux"
+    },
+    {
+      "ok": true,
+      "id": "S3",
+      "message": "question contenant du HTML : affichée en texte, rien n'est exécuté",
+      "detail": {
+        "literal": "« <img src=x onerror=\"window.__xss=1\">Est-il bleu ? »",
+        "injected": false
+      }
+    },
+    {
+      "ok": true,
+      "id": "C8",
+      "message": "rechargement avec une question en attente : la fenêtre de réponse revient"
+    },
+    {
+      "ok": true,
+      "id": "N10",
+      "message": "réponse dans un onglet : la fenêtre se ferme dans l'autre"
+    },
+    {
+      "ok": true,
+      "id": "C8",
+      "message": "réponse donnée par l'interface enregistrée (oui)",
+      "detail": "yes"
+    },
+    {
+      "ok": true,
+      "id": "C8",
+      "message": "rechargement avec une accusation en attente : la fenêtre de confirmation revient"
+    },
+    {
+      "ok": true,
+      "id": "U4",
+      "message": "erreur 500 à l'envoi : message affiché, bouton de nouveau actif",
+      "detail": {
+        "err500": "Erreur serveur simulée.",
+        "enabled": true
+      }
+    },
+    {
+      "ok": true,
+      "id": "U4",
+      "message": "coupure réseau à l'envoi : un message d'erreur s'affiche",
+      "detail": "Erreur lors de l'envoi de la question."
+    },
+    {
+      "ok": true,
+      "id": "U2",
+      "message": "serveur lent : le bouton est désactivé pendant l'envoi (pas de double envoi)"
+    },
+    {
+      "ok": true,
+      "id": "U2",
+      "message": "réponse lente puis succès : une seule question enregistrée, fenêtre fermée",
+      "detail": {
+        "done": 1
+      }
+    },
+    {
+      "ok": true,
+      "id": "X4",
+      "message": "jeton refusé (401) en pleine partie : renvoi vers la connexion"
+    },
+    {
+      "ok": false,
+      "id": "JS",
+      "message": "aucune erreur JavaScript ni réponse 5xx dans les pages",
+      "detail": [
+        "N6-onglet1 HTTP 500 POST /binome/api/games/150/rounds/267/question"
+      ]
+    }
+  ],
+  "observations": [
+    {
+      "id": "X5",
+      "text": "« précédent » depuis la partie → /binome/rooms, fenêtre affichée = true"
+    }
+  ],
+  "problems": [
+    "N6-onglet1 HTTP 500 POST /binome/api/games/150/rounds/267/question"
+  ],
+  "shots": "/private/tmp/claude-501/s/222175658532/scratchpad/qa/shots"
+}

@@ -1,0 +1,28 @@
+{
+  "results": [
+    {
+      "ok": false,
+      "id": "n9",
+      "message": "scénario interrompu : locator.click: Timeout 10000ms exceeded.",
+      "detail": "- waiting for locator('.modal.show').filter({ hasText: 'Protéger ton profil' }).getByRole('button', { name: /Protéger/ })"
+    },
+    {
+      "ok": true,
+      "id": "JS",
+      "message": "aucune erreur JavaScript ni réponse 5xx dans les pages",
+      "detail": []
+    }
+  ],
+  "observations": [
+    {
+      "id": "N9",
+      "text": "avant « Protéger » : {\"modales\":1,\"desactive\":true,\"visible\":true,\"champ\":\"\"}"
+    },
+    {
+      "id": "JS",
+      "text": "vus depuis la page : aucun rejet ni exception non interceptés"
+    }
+  ],
+  "problems": [],
+  "shots": "/private/tmp/claude-501/s/222175658532/scratchpad/qa/shots-lot67"
+}

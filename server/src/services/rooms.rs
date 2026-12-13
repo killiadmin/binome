@@ -23,6 +23,19 @@ pub(crate) fn room_channel(id: i64) -> String {
     format!("room.{id}")
 }
 
+/// Le joueur n'est plus membre du salon (exclu, parti, retiré par l'admin) : ses
+/// connexions quittent le canal du salon et celui de sa partie en cours, ouvert aux
+/// membres, après la diffusion des events. L'autorisation n'étant vérifiée qu'à
+/// l'abonnement, il recevrait sinon la suite. Les appelants ont vérifié qu'il n'a
+/// pas de place dans cette partie (il y garderait son accès de joueur).
+pub(crate) fn evictions(room_id: i64, game_id: Option<i64>, player_id: i64) -> Vec<Followup> {
+    let mut out = vec![Followup::Evict { channel: room_channel(room_id), player_id }];
+    if let Some(g) = game_id {
+        out.push(Followup::Evict { channel: crate::services::game::game_channel(g), player_id });
+    }
+    out
+}
+
 /// Joueur par pseudo (comparaison insensible casse / accents), créé au besoin.
 fn first_or_create_player(tx: &Transaction, pseudo: &str) -> AppResult<Player> {
     if let Some(p) = tx.opt("SELECT id, pseudo FROM players WHERE pseudo = ?1", [pseudo], |r| Ok(Player { id: r.get(0)?, pseudo: r.get(1)? }))? {
@@ -89,7 +102,7 @@ pub fn store(tx: &Transaction, env: &Env, input: &Input, token: Option<&str>) ->
         ("max_players.min", "Il faut au minimum 3 joueurs."),
         ("max_players.max", "Le salon ne peut pas dépasser 12 joueurs."),
     ]);
-    let pseudo = v.req_str("pseudo", Some(2), Some(20));
+    let pseudo = v.pseudo();
     let is_private = v.opt_bool("is_private");
     let max = v.opt_int("max_players");
     v.min_int("max_players", max, MIN_PLAYERS);
@@ -128,7 +141,7 @@ pub fn join(tx: &Transaction, env: &Env, input: &Input, token: Option<&str>) -> 
         ("code.size", "Le code doit faire exactement 6 caractères."),
         ("code.exists", "Ce salon n'existe pas."),
     ]);
-    let pseudo = v.req_str("pseudo", Some(2), Some(20));
+    let pseudo = v.pseudo();
     let code = v.req_str("code", None, None);
     v.size_str("code", code.as_ref(), 6);
     let room = match (&code, v.ok() || !input.0.contains_key("code")) {
@@ -140,6 +153,21 @@ pub fn join(tx: &Transaction, env: &Env, input: &Input, token: Option<&str>) -> 
     }
     v.finish()?;
     let (pseudo, room) = (pseudo.expect("validé"), room.expect("validé"));
+
+    // Membre qui revient (session locale perdue, retour après une partie) : mêmes
+    // contrôles d'identité qu'une arrivée, puis il retrouve sa place — salon
+    // verrouillé, complet ou en partie compris, sans nouvel event `player.joined`.
+    let member = tx.opt(
+        "SELECT p.id, p.pseudo FROM players p JOIN room_player rp ON rp.player_id = p.id WHERE rp.room_id = ?1 AND p.pseudo = ?2",
+        rusqlite::params![room.id, pseudo],
+        |r| Ok(Player { id: r.get(0)?, pseudo: r.get(1)? }),
+    )?;
+    if let Some(back) = member {
+        profile::guard_pseudo(tx, env, &pseudo, token)?;
+        pseudo_in_use(tx, env, &pseudo)?;
+        let body = join_body(tx, env, &room, &back, players_payload(tx, env, room.id)?, "Tu es de retour dans le salon.")?;
+        return Ok(Out::ok(with_profile(tx, env, body, back.id)?));
+    }
 
     if room.is_locked {
         return Err(AppError::forbidden("Ce salon est verrouillé : l'hôte n'accepte plus de nouveaux joueurs."));
@@ -155,9 +183,6 @@ pub fn join(tx: &Transaction, env: &Env, input: &Input, token: Option<&str>) -> 
     profile::guard_pseudo(tx, env, &pseudo, token)?;
     pseudo_in_use(tx, env, &pseudo)?;
     let player = first_or_create_player(tx, &pseudo)?;
-    if tx.exists("SELECT 1 FROM room_player WHERE room_id = ?1 AND player_id = ?2", [room.id, player.id])? {
-        return Err(AppError::rule("Tu es déjà dans ce salon."));
-    }
     let now = now_db();
     tx.run("INSERT INTO room_player (room_id, player_id, is_ready, created_at, updated_at) VALUES (?1, ?2, 0, ?3, ?3)", (room.id, player.id, &now))?;
 
@@ -167,9 +192,14 @@ pub fn join(tx: &Transaction, env: &Env, input: &Input, token: Option<&str>) -> 
         "player.joined",
         json!({ "player": { "id": player.id, "pseudo": player.pseudo, "is_ready": false }, "players": players }),
     );
+    let body = join_body(tx, env, &room, &player, players, "Tu as rejoint le salon.")?;
+    Ok(Out::ok(with_profile(tx, env, body, player.id)?).event(joined))
+}
 
-    let body = json!({
-        "message": "Tu as rejoint le salon.",
+/// Réponse de `POST /rooms/join` (arrivée ou retour d'un membre).
+fn join_body(tx: &Transaction, env: &Env, room: &Room, player: &Player, players: Value, message: &str) -> AppResult<Value> {
+    Ok(json!({
+        "message": message,
         "room": {
             "id": room.id,
             "code": room.code,
@@ -182,9 +212,8 @@ pub fn join(tx: &Transaction, env: &Env, input: &Input, token: Option<&str>) -> 
             "current_game_id": current_game_id(tx, room.id)?,
             "players": players,
         },
-        "player": player_json(tx, env, &player)?,
-    });
-    Ok(Out::ok(with_profile(tx, env, body, player.id)?).event(joined))
+        "player": player_json(tx, env, player)?,
+    }))
 }
 
 /// GET /rooms/{room}
@@ -212,33 +241,39 @@ fn is_member(c: &impl Q, room_id: i64, player_id: i64) -> AppResult<bool> {
     c.exists("SELECT 1 FROM room_player WHERE room_id = ?1 AND player_id = ?2", [room_id, player_id])
 }
 
-/// PATCH /rooms/{room}/ready — bascule
+/// PATCH /rooms/{room}/ready — `ready` (facultatif) : l'état voulu, qu'un envoi
+/// répété ne change pas ; sans lui, bascule (comportement d'origine).
 pub fn ready(tx: &Transaction, env: &Env, room_id: i64, input: &Input) -> AppResult<Out> {
     let room = room_or_404(tx, room_id)?;
     let mut v = V::new(input);
     let pid = v.player(tx, "player_id")?;
+    let wanted = v.opt_bool("ready");
     v.finish()?;
     let pid = pid.expect("validé");
     if !is_member(tx, room.id, pid)? {
         return Err(AppError::forbidden("Ce joueur n'est pas dans ce salon."));
     }
     let current: bool = tx.one("SELECT is_ready FROM room_player WHERE room_id = ?1 AND player_id = ?2", [room.id, pid])?;
-    let ready = !current;
-    tx.run("UPDATE room_player SET is_ready = ?1, updated_at = ?2 WHERE room_id = ?3 AND player_id = ?4", (ready, now_db(), room.id, pid))?;
+    let ready = wanted.unwrap_or(!current);
+    if ready != current {
+        tx.run("UPDATE room_player SET is_ready = ?1, updated_at = ?2 WHERE room_id = ?3 AND player_id = ?4", (ready, now_db(), room.id, pid))?;
+    }
 
     let players = players_payload(tx, env, room.id)?;
     let list = room_players(tx, room.id)?;
     let all_ready = list.iter().all(|p| p.2);
-    let event = Event::on(room_channel(room.id), "player.ready", json!({ "player_id": pid, "players": players, "can_start": all_ready }));
-
-    Ok(Out::ok(json!({
+    let out = Out::ok(json!({
         "message": if ready { "Tu es prêt !" } else { "Tu n'es plus prêt." },
         "is_ready": ready,
         "all_ready": all_ready,
         "can_start": all_ready && list.len() as i64 >= MIN_PLAYERS,
         "players": players,
-    }))
-    .event(event))
+    }));
+    // Rien n'a changé (envoi répété) : pas d'event
+    if ready == current {
+        return Ok(out);
+    }
+    Ok(out.event(Event::on(room_channel(room.id), "player.ready", json!({ "player_id": pid, "players": players, "can_start": all_ready }))))
 }
 
 /// PATCH /rooms/{room}/settings — hôte
@@ -344,10 +379,7 @@ pub fn kick(tx: &Transaction, env: &Env, room_id: i64, target_id: i64, input: &I
     let mut out = Out::ok(json!({ "message": format!("{} a été exclu du salon.", target.pseudo), "players": players }))
         .event(Event::on(room_channel(room.id), "player.kicked", data.clone()))
         .event(Event::on(format!("player.{}", target.id), "room.kicked", json!({ "room_id": room.id, "kicked_by": brief(&host) })));
-    out.followups.push(Followup::Evict { channel: room_channel(room.id), player_id: target.id });
-    if let Some(g) = game_id {
-        out.followups.push(Followup::Evict { channel: crate::services::game::game_channel(g), player_id: target.id });
-    }
+    out.followups.extend(evictions(room.id, game_id, target.id));
     Ok(out)
 }
 
@@ -385,7 +417,8 @@ pub fn leave(tx: &Transaction, env: &Env, room_id: i64, input: &Input) -> AppRes
     if !is_member(tx, room.id, pid)? {
         return Err(AppError::forbidden("Ce joueur n'est pas dans ce salon."));
     }
-    if let Some(game_id) = current_game_id(tx, room.id)? {
+    let game_id = current_game_id(tx, room.id)?;
+    if let Some(game_id) = game_id {
         if has_seat(tx, game_id, pid)? {
             return Err(AppError::rule(
                 "Une partie est en cours : tu ne peux pas quitter le salon avant la fin. Si tu dois partir, l'hôte peut t'exclure.",
@@ -397,5 +430,129 @@ pub fn leave(tx: &Transaction, env: &Env, room_id: i64, input: &Input) -> AppRes
     // Le joueur garde son profil (photo, mot de passe, historique) même sans avoir joué
     remove_player(tx, env, &room, pid, &mut events)?;
     let msg = if count == 1 { "Salon supprimé car vide." } else { "Tu as quitté le salon." };
-    Ok(Out::message(msg).with(events))
+    let mut out = Out::message(msg).with(events);
+    out.followups.extend(evictions(room.id, game_id, pid));
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::http::input::Caller;
+    use crate::realtime::hub::{Hub, Member};
+    use axum::http::StatusCode;
+    use std::sync::Arc;
+
+    /// Salon 7 (hôte 1, membre 2 « Bea »), verrouillé et complet (2 places).
+    fn lobby(tag: &str) -> (std::path::PathBuf, crate::db::Db, Env) {
+        let dir = std::env::temp_dir().join(format!("binome-rooms-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::Db::open(&dir.join("t.sqlite")).unwrap();
+        db.with_writer(|c| {
+            c.execute_batch(
+                "INSERT INTO players (id, pseudo) VALUES (1, 'Hote'), (2, 'Bea');
+                 INSERT INTO rooms (id, code, created_by, is_locked, max_players) VALUES (7, 'ABCDEF', 1, 1, 2);
+                 INSERT INTO room_player (room_id, player_id, is_ready) VALUES (7, 1, 0), (7, 2, 0);",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let env = Env { prefix: String::new(), hub: Hub::new(), profile_secret: Arc::new(b"s".to_vec()), admin_pseudo: None };
+        (dir, db, env)
+    }
+
+    fn input(caller: Caller, body: Value) -> Input {
+        Input(body.as_object().expect("objet").clone(), caller)
+    }
+
+    fn status(r: AppResult<Out>) -> (StatusCode, String) {
+        match r {
+            Err(AppError::Status(code, msg)) => (code, msg),
+            Err(AppError::Validation(errors)) => (StatusCode::UNPROCESSABLE_ENTITY, errors[0].1.clone()),
+            Err(e) => panic!("refus attendu, obtenu {e:?}"),
+            Ok(_) => panic!("refus attendu, requête acceptée"),
+        }
+    }
+
+    /// QA-13 : un membre qui retape le code de son salon y retrouve sa place, même
+    /// verrouillé et complet, sans second `player.joined` ; pas s'il est en ligne.
+    #[test]
+    fn a_member_who_comes_back_keeps_his_place() {
+        let (dir, db, env) = lobby("retour");
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            let back = join(&tx, &env, &input(Caller::Anonymous, json!({ "pseudo": "BÉA", "code": "ABCDEF" })), None)?;
+            assert_eq!(back.status, StatusCode::OK);
+            assert!(back.events.is_empty(), "pas de second player.joined");
+            assert_eq!(back.body["player"]["id"], 2);
+            assert_eq!(back.body["room"]["players"].as_array().unwrap().len(), 2);
+            assert!(back.body["profile_token"].as_str().is_some_and(|t| t.starts_with("2.")));
+            assert_eq!(tx.one::<i64>("SELECT COUNT(*) FROM room_player WHERE room_id = 7", [])?, 2);
+            // Un nouveau venu, lui, trouve le salon verrouillé
+            let (code, _) = status(join(&tx, &env, &input(Caller::Anonymous, json!({ "pseudo": "Zoe", "code": "ABCDEF" })), None));
+            assert_eq!(code, StatusCode::FORBIDDEN);
+            // Membre connecté ailleurs : le pseudo reste protégé
+            let (out, _rx) = tokio::sync::mpsc::unbounded_channel();
+            let conn = env.hub.register(Some(2), out);
+            env.hub.subscribe(conn, "room.7", Some(Member { id: 2, pseudo: "Bea".into() }));
+            let (code, msg) = status(join(&tx, &env, &input(Caller::Anonymous, json!({ "pseudo": "Bea", "code": "ABCDEF" })), None));
+            assert_eq!(code, StatusCode::CONFLICT);
+            assert!(msg.contains("déjà connecté"), "{msg}");
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// QA-11 : `ready` reçoit l'état voulu ; un envoi répété ne le change pas.
+    /// Sans le champ, la route bascule toujours.
+    #[test]
+    fn ready_takes_the_wanted_state() {
+        let (dir, db, env) = lobby("pret");
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            let ask = |body: Value| ready(&tx, &env, 7, &input(Caller::Player(2), body));
+            let first = ask(json!({ "player_id": 2, "ready": true }))?;
+            assert_eq!((first.body["is_ready"].clone(), first.events.len()), (json!(true), 1));
+            let again = ask(json!({ "player_id": 2, "ready": true }))?;
+            assert_eq!((again.body["is_ready"].clone(), again.events.len()), (json!(true), 0), "rien ne change, pas d'event");
+            let toggled = ask(json!({ "player_id": 2 }))?;
+            assert_eq!(toggled.body["is_ready"], json!(false));
+            assert_eq!(tx.one::<bool>("SELECT is_ready FROM room_player WHERE room_id = 7 AND player_id = 2", [])?, false);
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// QA-14 : quitter le salon retire aussi l'abonnement à son canal.
+    #[test]
+    fn leaving_unsubscribes_from_the_room() {
+        let (dir, db, env) = lobby("depart");
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            let out = leave(&tx, &env, 7, &input(Caller::Player(2), json!({ "player_id": 2 })))?;
+            assert!(matches!(out.followups.as_slice(), [Followup::Evict { channel, player_id: 2 }] if channel == "room.7"));
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// QA-16 : un pseudo avec un caractère invisible est refusé (422).
+    #[test]
+    fn invisible_characters_are_refused_in_pseudos() {
+        let (dir, db, env) = lobby("invisible");
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            let (code, msg) = status(store(&tx, &env, &input(Caller::Anonymous, json!({ "pseudo": "Ho\u{200B}te" })), None));
+            assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
+            assert!(msg.contains("invisible"), "{msg}");
+            assert_eq!(store(&tx, &env, &input(Caller::Anonymous, json!({ "pseudo": "👩\u{200D}💻 Zoé" })), None)?.status, StatusCode::CREATED);
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

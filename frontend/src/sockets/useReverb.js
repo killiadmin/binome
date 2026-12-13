@@ -13,6 +13,12 @@
 const PING_EVERY_MS = 25_000
 const PONG_TIMEOUT_MS = 10_000
 const UNAVAILABLE_AFTER_MS = 10_000
+// Fermeture par le serveur : les jetons du joueur viennent d'être révoqués (mot de
+// passe posé, ici ou sur un autre appareil ; profil effacé). Si c'est cet appareil
+// qui a posé le mot de passe, la réponse HTTP apporte le nouveau jeton et
+// `renewRealtimeToken()` rouvre aussitôt ; sinon on retente plus tard, en visiteur.
+const CLOSE_REVOKED = 4001
+const REVOKED_RETRY_MS = 5_000
 
 let client = null
 
@@ -107,22 +113,22 @@ class RealtimeClient {
             this.startHeartbeat()
         }
         ws.onmessage = (msg) => this.receive(msg.data)
-        ws.onclose = () => {
+        ws.onclose = (event) => {
             if (this.ws !== ws) return
             this.stopHeartbeat()
             if (this.closedByUs) {
                 this.setState('disconnected')
                 return
             }
-            this.scheduleReconnect()
+            this.scheduleReconnect(event.code === CLOSE_REVOKED ? REVOKED_RETRY_MS : 0)
         }
         // onerror est toujours suivi de onclose : la reconnexion se fait là
         ws.onerror = () => {}
     }
 
-    scheduleReconnect() {
+    scheduleReconnect(minDelay = 0) {
         if (this.state !== 'unavailable') this.setState('connecting')
-        const delay = Math.min(10_000, 1000 * 2 ** this.attempt)
+        const delay = Math.max(minDelay, Math.min(10_000, 1000 * 2 ** this.attempt))
         this.attempt += 1
         clearTimeout(this.retryTimer)
         this.retryTimer = setTimeout(() => this.open(), delay)
@@ -132,6 +138,18 @@ class RealtimeClient {
         if (this.closedByUs || this.state === 'connected') return
         clearTimeout(this.retryTimer)
         this.attempt = 0
+        this.open()
+    }
+
+    /** Nouveau jeton de profil : on rouvre tout de suite avec lui, canaux compris. */
+    renewToken() {
+        if (this.closedByUs) return
+        const old = this.ws
+        this.ws = null // sa fermeture n'aura plus d'effet (onclose : this.ws !== ws)
+        this.stopHeartbeat()
+        clearTimeout(this.retryTimer)
+        this.attempt = 0
+        old?.close()
         this.open()
     }
 
@@ -374,6 +392,15 @@ export function onEchoReset(callback) {
 }
 
 /** Ferme la connexion ; la suivante sera ouverte avec le playerId courant. */
+/**
+ * Le jeton du profil vient de changer sans changer de joueur (mot de passe posé) :
+ * le serveur ferme les connexions ouvertes avec l'ancien. On se reconnecte avec le
+ * nouveau en gardant les canaux ; les pages se resynchronisent (`here`, 'connected').
+ */
+export function renewRealtimeToken() {
+    client?.renewToken()
+}
+
 export function resetEcho() {
     if (client) {
         client.disconnect()

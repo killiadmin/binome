@@ -1,0 +1,56 @@
+{
+  "target": "http://127.0.0.1:18101/binome",
+  "tag": "bc6ja",
+  "timings": {
+    "restartDuringDraw": 36.083
+  },
+  "checks": [
+    {
+      "ok": true,
+      "message": "jeton admin : 64 caractères hexadécimaux"
+    },
+    {
+      "ok": true,
+      "message": "C5 la cible tente de tirer la carte → 409"
+    },
+    {
+      "ok": true,
+      "message": "C5 la cible tente de tirer la carte : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "C5 décider avant d'avoir tiré → 409"
+    },
+    {
+      "ok": true,
+      "message": "C5 décider avant d'avoir tiré : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "C5/X6 tirage ouvert pendant un redémarrage : clos à l'échéance, le tour avance",
+      "detail": {
+        "card_draw": {
+          "card_count": 3,
+          "deadline": "2026-12-13T13:04:04+00:00",
+          "status": "done"
+        },
+        "asker": 844,
+        "current": {
+          "current_player_id": 845,
+          "id": 256,
+          "number": 1
+        }
+      }
+    }
+  ],
+  "observations": [
+    {
+      "id": "C5",
+      "text": "serveur de test redémarré en 0.7 s, tirage ouvert"
+    }
+  ],
+  "cleanup": {
+    "games": 1,
+    "players": 3
+  }
+}

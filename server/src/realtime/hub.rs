@@ -37,7 +37,19 @@ pub struct Member {
 }
 
 pub type ConnId = u64;
-pub type Outbox = mpsc::UnboundedSender<Arc<str>>;
+
+/// Code de fermeture envoyé aux connexions d'un joueur dont les jetons sont
+/// révoqués (mot de passe posé, profil effacé) : voir [`Hub::disconnect`].
+pub const CLOSE_REVOKED: u16 = 4001;
+
+/// Message vers une connexion : texte JSON, ou fermeture décidée par le serveur.
+#[derive(Debug, Clone)]
+pub enum Outgoing {
+    Text(Arc<str>),
+    Close(u16, &'static str),
+}
+
+pub type Outbox = mpsc::UnboundedSender<Outgoing>;
 
 struct Conn {
     player_id: Option<i64>,
@@ -123,10 +135,15 @@ impl Hub {
     /// Fin de connexion : retire tous ses abonnements (et diffuse les `leaving`).
     pub fn unregister(&self, conn: ConnId) {
         let mut st = self.lock();
-        let Some(c) = st.conns.remove(&conn) else { return };
-        for channel in c.channels {
-            Self::detach(&mut st, conn, &channel, c.player_id);
+        Self::remove_conn(&mut st, conn);
+    }
+
+    fn remove_conn(st: &mut State, conn: ConnId) -> Option<Conn> {
+        let c = st.conns.remove(&conn)?;
+        for channel in &c.channels {
+            Self::detach(st, conn, channel, c.player_id);
         }
+        Some(c)
     }
 
     fn detach(st: &mut State, conn: ConnId, channel: &str, player: Option<i64>) {
@@ -165,7 +182,7 @@ impl Hub {
                     continue;
                 }
                 // Envoi non bloquant ; une connexion morte sera nettoyée par sa propre tâche.
-                let _ = c.out.send(msg.clone());
+                let _ = c.out.send(Outgoing::Text(msg.clone()));
             }
         }
     }
@@ -212,21 +229,40 @@ impl Hub {
         }
     }
 
+    /// Ferme toutes les connexions d'un joueur dont les jetons viennent d'être
+    /// révoqués : le jeton n'étant vérifié qu'à l'ouverture et à l'abonnement, elles
+    /// recevraient sinon la suite des events (salon, partie, canal privé). Leurs
+    /// abonnements partent tout de suite (avec les `leaving`), puis le serveur ferme
+    /// avec [`CLOSE_REVOKED`]. L'appareil qui a reçu le nouveau jeton se reconnecte
+    /// avec ; un autre n'a plus qu'un accès visiteur (canal `lobby`).
+    pub fn disconnect(&self, player_id: i64) {
+        let mut st = self.lock();
+        let ids: Vec<ConnId> = st.conns.iter().filter(|(_, c)| c.player_id == Some(player_id)).map(|(id, _)| *id).collect();
+        for id in ids {
+            if let Some(c) = Self::remove_conn(&mut st, id) {
+                let _ = c.out.send(Outgoing::Close(CLOSE_REVOKED, "jeton révoqué"));
+            }
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn conn(hub: &Hub, player: Option<i64>) -> (ConnId, mpsc::UnboundedReceiver<Arc<str>>) {
+    fn conn(hub: &Hub, player: Option<i64>) -> (ConnId, mpsc::UnboundedReceiver<Outgoing>) {
         let (tx, rx) = mpsc::unbounded_channel();
         (hub.register(player, tx), rx)
     }
 
-    fn drain(rx: &mut mpsc::UnboundedReceiver<Arc<str>>) -> Vec<Value> {
+    /// Messages reçus ; une fermeture apparaît comme `{"op": "close", "code": …}`.
+    fn drain(rx: &mut mpsc::UnboundedReceiver<Outgoing>) -> Vec<Value> {
         let mut out = vec![];
         while let Ok(m) = rx.try_recv() {
-            out.push(serde_json::from_str(&m).unwrap());
+            out.push(match m {
+                Outgoing::Text(t) => serde_json::from_str(&t).unwrap(),
+                Outgoing::Close(code, _) => json!({ "op": "close", "code": code }),
+            });
         }
         out
     }
@@ -298,5 +334,40 @@ mod tests {
         // Réabonnement possible ensuite (s'il est de nouveau autorisé) : nouveau joining
         hub.subscribe(b1, "room.1", m(2));
         assert_eq!(drain(&mut ra)[0]["op"], "joining");
+    }
+
+    #[test]
+    fn disconnect_closes_every_connection_of_the_player_only() {
+        let hub = Hub::default();
+        let (a, mut ra) = conn(&hub, Some(1));
+        let (b1, mut rb1) = conn(&hub, Some(2));
+        let (b2, mut rb2) = conn(&hub, Some(2));
+        hub.subscribe(a, "game.1", m(1));
+        hub.subscribe(b1, "game.1", m(2));
+        hub.subscribe(b1, "player.2", None);
+        hub.subscribe(b2, "room.1", m(2));
+        drain(&mut ra);
+        drain(&mut rb1);
+        hub.disconnect(2);
+        // Ses deux connexions reçoivent la fermeture, et plus rien ensuite
+        for rx in [&mut rb1, &mut rb2] {
+            let got = drain(rx);
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0]["op"], "close");
+            assert_eq!(got[0]["code"], CLOSE_REVOKED);
+        }
+        // Les autres le voient partir ; sa présence et ses abonnements sont retirés
+        let msgs = drain(&mut ra);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(msgs[0]["op"], "leaving");
+        assert!(!hub.is_online("game.1", 2) && !hub.is_online("room.1", 2) && hub.is_online("game.1", 1));
+        assert!(!hub.connected_players().contains(&2));
+        hub.publish(&Event::on("player.2".into(), "card.word.shared", json!({})));
+        hub.publish(&Event::on("game.1".into(), "action.played", json!({})));
+        assert!(drain(&mut rb1).is_empty() && drain(&mut rb2).is_empty());
+        assert_eq!(drain(&mut ra).len(), 1);
+        // La fin de session qui suit ne fait plus rien
+        hub.unregister(b1);
+        assert!(drain(&mut ra).is_empty());
     }
 }

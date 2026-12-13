@@ -15,7 +15,9 @@ Deviner le personnage secret des autres joueurs avant que son propre binome soit
   a de 3 à 12 places (`rooms.max_players`, 12 par défaut) ; la partie se lance dès 3 joueurs
   prêts. À 3, un binôme affronte l'orphelin.
 - **Seuls les joueurs présents au lancement jouent** : une fois la partie en cours,
-  `POST /rooms/join` est refusé (`409` « La partie a déjà commencé… »), même salon ouvert.
+  `POST /rooms/join` est refusé à un nouveau venu (`409` « La partie a déjà commencé… »), même
+  salon ouvert. Un membre du salon qui retape son code y retrouve sa place (voir « Revenir
+  dans son salon »).
 - Au début de chaque partie, chaque joueur reçoit un **personnage secret** tiré d'un univers (ex : Disney, Marvel…)
 - Les joueurs sont regroupés en **binomes** de 2 personnes partageant le même univers, **à leur insu**
 - Chaque personnage possède **3 mots interdits**
@@ -176,7 +178,19 @@ Le front n'affiche les boutons qu'après 30 s de déconnexion.
 Dans les deux cas, le serveur vérifie dans sa table de présence (en mémoire) que le joueur visé
 est bien hors ligne : connecté → `409`. Les mises à jour sont **conditionnelles** : si la cible
 répond pile au moment où l'hôte passe son tour, un seul des deux l'emporte et le round n'avance
-qu'une fois (implémentation : `server/src/services/play.rs`).
+qu'une fois (implémentation : `server/src/services/play.rs`). Pour cela, « Passer » transmet ce
+que l'hôte voyait : `expected_reason` (`turn` | `accusation` | `draw` | `answer`),
+`expected_player_id` et `expected_action_id` (null pour `turn`). Si la partie attend autre chose au
+moment du traitement (l'accusé vient de confirmer et c'est maintenant son tour…) → `409` « La
+partie a changé entre-temps » : sans cette précaution, le passage frappait le blocage suivant et
+le tour avançait deux fois (audit QA-05). Sans ces champs (ancien front), comportement d'avant.
+
+**Fin de partie unique** : une fois la partie close (fin normale, exclusion, arrêt par
+l'administrateur), une réponse ou une confirmation restée en attente est refusée (`409` « La
+partie est terminée. »). La fin elle-même ne se produit qu'une fois (`play::end_game` ne touche
+qu'une partie `in_progress`) et `game_stats` a un index unique (`game_id`, `player_pseudo`),
+migration 13 : avant, une confirmation tardive pouvait terminer la partie une seconde fois
+(second `game.ended`, scores comptés deux fois au classement, audit QA-03).
 
 ### Fin de partie décidée par l'administrateur
 
@@ -201,8 +215,8 @@ Depuis le lobby, l'hôte (et lui seul, `403` sinon) dispose de deux outils :
 - **Verrouiller le salon** (`PATCH /rooms/{room}/lock`, `{ player_id, is_locked }`, colonne
   `rooms.is_locked` présente depuis le schéma initial) : tant qu'il est verrouillé,
   `POST /rooms/join` est refusé (`403` « Ce salon est verrouillé… »). Les membres restent, la
-  partie peut être lancée ; un joueur qui recharge sa page ou se reconnecte n'est pas concerné
-  (il ne repasse pas par `join`). L'état est diffusé par `room.lock.updated` et renvoyé par
+  partie peut être lancée ; un joueur qui recharge sa page, se reconnecte ou retape le code de
+  son salon n'est pas concerné (il en est déjà membre). L'état est diffusé par `room.lock.updated` et renvoyé par
   `GET /rooms/{room}` (`is_locked`). Le verrou est gardé si l'hôte change.
 - **Exclure un joueur** (`POST /rooms/{room}/players/{player}/kick`, `{ player_id }`) : il est
   retiré du salon (son profil, lui, est gardé). Tout le salon reçoit `player.kicked` (l'exclu
@@ -213,11 +227,13 @@ Depuis le lobby, l'hôte (et lui seul, `403` sinon) dispose de deux outils :
   pour un joueur indésirable, l'hôte exclut **et** verrouille (bouton « Exclure et verrouiller »).
   Refusé (`409`) pour soi-même, pour un joueur absent du salon, et pour un joueur qui a une place
   dans la partie en cours : celui-là s'exclut depuis la partie s'il est déconnecté (ci-dessus).
+  Un joueur qui **quitte** le salon, ou qu'un administrateur en retire, est désabonné de la même
+  façon (audit QA, QA-14).
 
 ### Pas de spectateurs (2026-11-21)
 
-On ne peut plus rejoindre un salon dont la partie est lancée (`409` sur `POST /rooms/join`) :
-tous les membres du salon ont donc une place dans la partie, et un joueur assis ne peut pas
+On ne peut plus rejoindre un salon dont la partie est lancée (`409` sur `POST /rooms/join`, sauf
+pour un membre qui revient) : tous les membres du salon ont donc une place dans la partie, et un joueur assis ne peut pas
 quitter le salon avant la fin. Les éliminés continuent de suivre la partie (ce sont des joueurs).
 Le serveur garde le chemin « membre du salon sans place » (canal `game.{id}`, réactions, mots
 montrés après un tirage, `room_game_id` de `/profile/current`, page de partie côté front) :
@@ -314,7 +330,10 @@ s'il est protégé. L'onglet **Profil** n'apparaît qu'une fois connecté.
 - **Public ou protégé** : un profil est public par défaut (n'importe qui peut s'y connecter
   avec le pseudo seul). Son propriétaire peut le protéger par un mot de passe (6 caractères
   minimum) depuis l'onglet Profil, le changer ou le retirer (l'actuel est alors exigé). Poser ou
-  changer le mot de passe déconnecte les autres appareils connectés à ce profil.
+  changer le mot de passe déconnecte les autres appareils connectés à ce profil : leurs requêtes
+  sont refusées (`401`) et le serveur ferme leurs connexions temps réel (code `4001`) ; l'appareil
+  qui l'a posé se reconnecte aussitôt avec son nouveau jeton. Un profil effacé est déconnecté de
+  la même façon.
 - **Connexion automatique** : créer ou rejoindre un salon en tapant un pseudo connecte à ce
   profil. Si le profil n'est pas protégé et que la question n'a jamais été posée, on propose
   **une seule fois** de le protéger (le refus est mémorisé en base).
@@ -331,6 +350,17 @@ s'il est protégé. L'onglet **Profil** n'apparaît qu'une fois connecté.
   le salon : sans cette règle, le profil renverrait vers le salon d'une partie finie.
   Un profil **public** déjà connecté sur un autre appareil est refusé (pas de prise de contrôle
   d'un joueur en pleine partie) ; un profil protégé, ouvert avec son mot de passe, est accepté.
+- **Pseudo** : 2 à 20 caractères, **sans caractère invisible** (espace sans chasse, marque de
+  direction, caractère de remplissage…) : refusé (`422`) à la création, à l'arrivée, à la
+  connexion et au renommage, sinon deux joueurs s'afficheraient à l'identique. Les emojis
+  composés (👩‍💻, ❤️) restent admis (audit QA, QA-16).
+- **Revenir dans son salon** : un membre qui retape le code de son salon (session locale perdue,
+  retour à l'accueil après une partie) y retrouve sa place — `200` « Tu es de retour dans le
+  salon. », sans nouvel event `player.joined` —, même salon verrouillé, complet ou en partie
+  (la page l'emmène alors dans la partie). Mêmes contrôles qu'une arrivée : pseudo protégé,
+  pseudo déjà connecté ailleurs (audit QA, QA-13).
+- **« Prêt »** : le front envoie l'état voulu (`ready: true | false`) ; un envoi répété (double
+  appui) ne défait donc pas le premier. Sans ce champ, la route bascule l'état (audit QA, QA-11).
 - **Changer de pseudo** : depuis l'onglet Profil, hors de tout salon. Photo, statistiques,
   classement et emojis créés suivent le profil. Refusé si le pseudo est pris ou a déjà un
   historique de parties.

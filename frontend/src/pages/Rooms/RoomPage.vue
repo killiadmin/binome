@@ -64,6 +64,12 @@ const hostId = ref(null)
 const startingGame = ref(false)
 const gameStarting = ref(false)
 const showRejoinModal = ref(false)
+// Code affiché dans la fenêtre « Partie en cours » : distinct de gameCode, qui
+// afficherait derrière elle un salon jamais chargé (QA-17)
+const pendingGameCode = ref(null)
+// Envois en cours : un double clic n'envoie qu'une requête (QA-11)
+const entering = ref(false)
+const readyPending = ref(false)
 const pendingGameId   = ref(null)
 
 // Places du salon (de MIN_PLAYERS à MAX_PLAYERS). Pas de spectateurs : une fois la
@@ -200,12 +206,56 @@ function clearSession() {
   localStorage.removeItem('session')
 }
 
+// Page quittée : un chargement encore en attente (restoreSession) ne doit plus
+// s'abonner au salon, sinon l'abonnement survit à la page.
+let disposed = false
+
+// Partie lancée : session mémorisée (reprise après rechargement), puis la partie.
+function enterGame(id) {
+  gameStatus.value = 'in_progress'
+  gameId.value = id
+  saveSession()
+  router.push({ name: 'RoundPage', params: { gameId: id } })
+}
+
+// Abonnement au salon (re)confirmé : les events manqués pendant une coupure
+// ne sont pas rejoués. On relit le salon ; une partie lancée entre-temps y
+// emmène (sinon le joueur resterait ici pendant que la partie l'attend).
+async function refreshRoom(id) {
+  let room
+  try {
+    room = (await roomService.get(id)).data.room
+  } catch {
+    return // réseau encore instable : le prochain abonnement réessaiera
+  }
+  if (disposed || roomId.value !== id) return
+  if (!room.players.some(p => p.id === playerId.value)) {
+    resetLocalRoom()
+    error.value = 'Tu ne fais plus partie de ce salon.'
+    return
+  }
+  if (room.current_game_id) {
+    enterGame(room.current_game_id)
+    return
+  }
+  keepOnline(room.players)
+  hostId.value = room.created_by
+  isHost.value = room.created_by === playerId.value
+  gameMode.value = room.game_mode ?? 'random'
+  cosmosId.value = room.cosmos_id ?? null
+  revealToEliminated.value = room.reveal_to_eliminated ?? true
+  bestQuestionVote.value = room.best_question_vote ?? true
+  maxPlayers.value = room.max_players ?? MAX_PLAYERS
+  isLocked.value = !!room.is_locked
+}
+
 async function restoreSession() {
   let raw = localStorage.getItem('session')
   if (!raw && isLoggedIn.value) {
     // Autre navigateur : on retrouve le salon / la partie du profil connecté
     try {
       const {data} = await profileService.show()
+      if (disposed) return
       updateProfilePlayer(data.player)
       if (resumeFromProfile(data.player.id, data.current)) raw = localStorage.getItem('session')
     } catch { /* profil indisponible : hall normal */ }
@@ -229,6 +279,7 @@ async function restoreSession() {
       // le joueur a quitté autrement (navbar, retour, onglet fermé), le gameId
       // d'une partie terminée traîne encore. On vérifie avant de proposer.
       const game = await gameService.show(session.gameId)
+      if (disposed) return
       if (game.status === 'finished') {
         clearSession()
         return
@@ -236,12 +287,13 @@ async function restoreSession() {
 
       pendingGameId.value = session.gameId
       playerId.value  = session.playerId
-      gameCode.value  = session.gameCode
+      pendingGameCode.value = session.gameCode
       showRejoinModal.value = true
       return
     }
 
     const res = await roomService.get(session.roomId)
+    if (disposed) return
 
     // Exclu (ou retiré) pendant l'absence : la session ne vaut plus rien
     if (!res.data.room.players.some(p => p.id === session.playerId)) {
@@ -262,6 +314,12 @@ async function restoreSession() {
     bestQuestionVote.value = res.data.room.best_question_vote ?? true
     maxPlayers.value = res.data.room.max_players ?? MAX_PLAYERS
     isLocked.value = !!res.data.room.is_locked
+
+    // Partie lancée pendant l'absence (réseau coupé au lancement) : on y va
+    if (res.data.room.current_game_id) {
+      enterGame(res.data.room.current_game_id)
+      return
+    }
 
     resetEcho()
     initLobby(session.roomId)
@@ -307,6 +365,7 @@ function handleAbandonGame() {
   clearSession()
   showRejoinModal.value = false
   pendingGameId.value   = null
+  pendingGameCode.value = null
   playerId.value        = null
   gameCode.value        = null
 }
@@ -318,6 +377,7 @@ function initLobby(id) {
 
   joinRoom(id, {
     onHere: (members) => {
+      refreshRoom(id)
       players.value = players.value.map(p => ({
         ...p,
         online: members.some(m => m.id === p.id),
@@ -354,16 +414,19 @@ function initLobby(id) {
     onLeaving: (member) => {
       const player = players.value.find(p => p.id === member.id)
       if (player) {
+        // Relu par id : la liste a pu être remplacée entre-temps (« prêt »…)
         player._offlineTimeout = setTimeout(() => {
-          player.online = false
+          const current = players.value.find(p => p.id === member.id)
+          if (current) current.online = false
         }, 2000)
       }
     },
+    // Les listes du serveur n'ont pas la présence : celle de chacun est gardée
     onPlayerJoined: (data) => {
-      players.value = data.players.map(p => ({ ...p, online: true }))
+      keepOnline(data.players)
     },
     onPlayerReady: (data) => {
-      players.value = data.players
+      keepOnline(data.players)
     },
     onPlayerAvatarUpdated: (data) => setAvatar(data.player_id, data.avatar_url),
     onRoomSettingsUpdated: (data) => {
@@ -372,12 +435,7 @@ function initLobby(id) {
       revealToEliminated.value = data.reveal_to_eliminated ?? true
       bestQuestionVote.value = data.best_question_vote ?? true
     },
-    onGameStarted: (data) => {
-      gameStatus.value = 'in_progress'
-      gameId.value = data.game_id
-      saveSession()
-      router.push({ name: 'RoundPage', params: { gameId: data.game_id } })
-    },
+    onGameStarted: (data) => enterGame(data.game_id),
     onError: () => {
       error.value = 'Connexion WebSocket perdue. Recharge la page.'
     },
@@ -401,7 +459,7 @@ function initLobby(id) {
         return
       }
 
-      players.value = data.players
+      keepOnline(data.players)
 
       if (data.new_host_id) {
         hostId.value = data.new_host_id
@@ -416,11 +474,13 @@ function initLobby(id) {
 // ─── ACTIONS ──────────────────────────────────────────────────────────────────
 
 const handleCreateGame = async () => {
+  if (entering.value) return
   if (!playerName.value.trim()) {
     error.value = 'Entre un pseudo pour continuer.'
     return
   }
   error.value = null
+  entering.value = true
 
   try {
     const res = await roomService.create(playerName.value)
@@ -452,15 +512,19 @@ const handleCreateGame = async () => {
     showCreateModal.value = false
   } catch (e) {
     error.value = roomEntryError(e, 'Erreur lors de la création du salon.')
+  } finally {
+    entering.value = false
   }
 }
 
 const handleJoinGame = async () => {
+  if (entering.value) return
   if (!playerName.value.trim() || !codeToJoin.value.trim()) {
     error.value = playerName.value.trim() ? 'Entre le code du salon.' : 'Entre un pseudo pour continuer.'
     return
   }
   error.value = null
+  entering.value = true
 
   try {
     const res = await roomService.join(codeToJoin.value, playerName.value)
@@ -474,29 +538,42 @@ const handleJoinGame = async () => {
     revealToEliminated.value = res.data.room.reveal_to_eliminated ?? true
     bestQuestionVote.value = res.data.room.best_question_vote ?? true
     maxPlayers.value = res.data.room.max_players ?? MAX_PLAYERS
-    isLocked.value = false   // on ne peut pas entrer dans un salon verrouillé
+    // Un membre qui revient (hôte compris) peut trouver son salon verrouillé :
+    // verrou et hôte sont relus au premier abonnement (refreshRoom)
+    isLocked.value = false
     isHost.value = false
 
     // Jeton du profil AVANT d'ouvrir le WebSocket : le serveur en déduit le joueur
     afterRoomEntry(res.data)
+    showJoinModal.value = false
+    // Membre qui revient pendant la partie de son salon : il y retourne
+    if (res.data.room.current_game_id) {
+      enterGame(res.data.room.current_game_id)
+      return
+    }
     saveSession()
     resetEcho()
     initLobby(roomId.value)
-
-    showJoinModal.value = false
   } catch (e) {
     error.value = roomEntryError(e, 'Erreur lors de la connexion au salon.')
+  } finally {
+    entering.value = false
   }
 }
 
 const handleReady = async () => {
-  if (!roomId.value || !playerId.value) return
+  if (!roomId.value || !playerId.value || readyPending.value) return
   error.value = null
+  readyPending.value = true
 
   try {
-    await roomService.ready(roomId.value, playerId.value)
+    // L'état voulu, pas une bascule : un envoi répété ne défait pas le premier
+    const {data} = await roomService.ready(roomId.value, playerId.value, !isCurrentPlayerReady.value)
+    keepOnline(data.players)
   } catch (e) {
     error.value = e.response?.data?.message || 'Erreur.'
+  } finally {
+    readyPending.value = false
   }
 }
 
@@ -632,10 +709,12 @@ onMounted(async () => {
   }
   loadCosmosOptions()
   await restoreSession()
+  if (disposed) return
   prefillJoinFromLink()
 })
 
 onUnmounted(() => {
+  disposed = true
   if (roomId.value) {
     const {leaveRoom} = useReverb(playerId.value)
     leaveRoom(roomId.value)
@@ -669,7 +748,7 @@ const getGameStatusClass = (s) => s === 'in_progress' ? 'text-danger' : 'text-su
 
       <!-- Boutons principaux : masqués quand un salon est actif, pour libérer l'écran -->
       <div v-if="!gameCode" class="cabinet-buttons">
-        <button class="cabinet-btn stacked" type="button" @click="openCreate">
+        <button class="cabinet-btn stacked" type="button" :disabled="entering" @click="openCreate">
           <span class="cabinet-btn__icon"><i class="fa-solid fa-plus"></i></span>
           <span class="cabinet-btn__label">Créer une partie</span>
         </button>
@@ -920,6 +999,7 @@ const getGameStatusClass = (s) => s === 'in_progress' ? 'text-danger' : 'text-su
                   :class="{ 'is-active': isCurrentPlayerReady }"
                   :aria-label="isCurrentPlayerReady ? 'Je ne suis plus prêt' : 'Je suis prêt !'"
                   :title="isCurrentPlayerReady ? 'Je ne suis plus prêt' : 'Je suis prêt !'"
+                  :disabled="readyPending"
                   @click="handleReady"
               >
                 <i :class="isCurrentPlayerReady
@@ -1064,7 +1144,7 @@ const getGameStatusClass = (s) => s === 'in_progress' ? 'text-danger' : 'text-su
           </p>
         </div>
         <div class="text-center">
-          <button type="button" class="cabinet-btn cabinet-btn--sm" @click="handleCreateGame">Créer</button>
+          <button type="button" class="cabinet-btn cabinet-btn--sm" :disabled="entering" @click="handleCreateGame">Créer</button>
           <button type="button" class="cabinet-btn cabinet-btn--ghost cabinet-btn--sm" @click="showCreateModal = false">Annuler</button>
         </div>
       </BModal>
@@ -1103,7 +1183,7 @@ const getGameStatusClass = (s) => s === 'in_progress' ? 'text-danger' : 'text-su
           />
         </div>
         <div class="text-center">
-          <button type="button" class="cabinet-btn cabinet-btn--sm" @click="handleJoinGame">Rejoindre</button>
+          <button type="button" class="cabinet-btn cabinet-btn--sm" :disabled="entering" @click="handleJoinGame">Rejoindre</button>
           <button type="button" class="cabinet-btn cabinet-btn--ghost cabinet-btn--sm" @click="showJoinModal = false">Annuler</button>
         </div>
       </BModal>
@@ -1113,7 +1193,7 @@ const getGameStatusClass = (s) => s === 'in_progress' ? 'text-danger' : 'text-su
         <div class="text-center py-2">
           <p class="fs-5 mb-1">Tu as une partie en cours !</p>
           <p class="text-muted small mb-4">
-            Code : <strong>{{ gameCode }}</strong>
+            Code : <strong>{{ pendingGameCode }}</strong>
           </p>
           <div class="d-flex justify-content-center gap-3">
             <button type="button" class="play-btn play-btn--sm" @click="handleRejoinGame">

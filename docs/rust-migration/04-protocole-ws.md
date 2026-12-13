@@ -42,7 +42,18 @@ Mêmes règles que l'ancien `routes/channels.php` :
 | `player.{id}` | uniquement `player_id == id` | non |
 
 Présence dédupliquée par joueur : plusieurs onglets = un seul membre ; `joining` au premier
-abonnement, `leaving` quand le dernier se ferme. La présence sert aussi au serveur
+abonnement, `leaving` quand le dernier se ferme.
+
+L'autorisation n'est vérifiée qu'à l'abonnement : quand elle se perd, le serveur retire
+lui-même l'accès (audit QA du 2026-12-13, `docs/qa/`) :
+
+- joueur exclu (`kick`), parti (`leave`) ou retiré par l'admin → désabonné de `room.{id}` et
+  de `game.{id}` (`Hub::evict`, avec son `leaving`) ;
+- jetons révoqués (mot de passe posé ou changé, profil effacé par lui ou par l'admin) →
+  **toutes ses connexions sont fermées avec le code `4001`** (`Hub::disconnect`), après retrait
+  de leurs abonnements. Le client attend alors 5 s avant de se reconnecter ; l'appareil qui a
+  posé le mot de passe n'attend pas : il rouvre aussitôt avec le nouveau jeton de la réponse
+  (`renewRealtimeToken()`), canaux compris. Les autres n'ont plus qu'un accès visiteur. La présence sert aussi au serveur
 (« pseudo déjà connecté », « joueur hors ligne » pour passer un tour ou exclure) : lecture en
 mémoire, plus d'appel HTTP à Reverb.
 

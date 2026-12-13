@@ -48,6 +48,7 @@ impl AppState {
             match f {
                 Followup::ExpireCardDraw { action_id, deadline } => timers::schedule_card_expiry(self.clone(), action_id, &deadline),
                 Followup::Evict { channel, player_id } => self.hub.evict(&channel, player_id),
+                Followup::Disconnect { player_id } => self.hub.disconnect(player_id),
             }
         }
         (out.status, Json(out.body)).into_response()

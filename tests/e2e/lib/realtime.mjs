@@ -83,7 +83,10 @@ class NativeClient extends RealtimeClient {
             this.ws = new WebSocket(`${wsUrl}${qs}`)
             this.ws.onopen = () => resolve(this)
             this.ws.onerror = (e) => reject(new Error(`[${this.label}] WebSocket : ${e.message ?? 'erreur'}`))
-            this.ws.onclose = () => { this.closed = true }
+            this.ws.onclose = (ev) => {
+                this.closed = true
+                this.closeCode = ev.code
+            }
             this.ws.onmessage = (msg) => {
                 const m = JSON.parse(msg.data)
                 switch (m.op) {

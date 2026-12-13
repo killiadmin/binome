@@ -1,0 +1,91 @@
+{
+  "results": [
+    {
+      "ok": false,
+      "id": "A11/H1",
+      "message": "joueur hors ligne au lancement : à son retour, la page bascule sur la partie"
+    },
+    {
+      "ok": false,
+      "id": "A11/H1",
+      "message": "… ou au moins après un rechargement de la page"
+    },
+    {
+      "ok": false,
+      "id": "B8/H4",
+      "message": "question reçue pendant l'ouverture de la page (abonnement lent) : la fenêtre de réponse s'ouvre"
+    },
+    {
+      "ok": true,
+      "id": "B8/H4",
+      "message": "témoin : question posée une fois la page abonnée → fenêtre de réponse ouverte"
+    },
+    {
+      "ok": false,
+      "id": "A6/H6",
+      "message": "double-clic sur « Créer une partie » (profil connecté) : un seul salon",
+      "detail": [
+        "JGOAXA",
+        "TY7B7V"
+      ]
+    },
+    {
+      "ok": false,
+      "id": "A6",
+      "message": "double appui rapide sur « Prêt » : le joueur finit prêt (un seul basculement pris en compte)",
+      "detail": {
+        "is_ready": 0
+      }
+    },
+    {
+      "ok": true,
+      "id": "H7",
+      "message": "joueur déconnecté affiché « hors ligne » dans le salon",
+      "detail": true
+    },
+    {
+      "ok": false,
+      "id": "H7",
+      "message": "après l'arrivée d'un autre joueur, le joueur déconnecté reste affiché « hors ligne »"
+    },
+    {
+      "ok": false,
+      "id": "H7",
+      "message": "après un « prêt », le joueur déconnecté reste affiché « hors ligne »"
+    },
+    {
+      "ok": true,
+      "id": "JS",
+      "message": "aucune erreur JavaScript ni réponse 5xx dans les pages",
+      "detail": []
+    }
+  ],
+  "observations": [
+    {
+      "id": "H1",
+      "text": "20 s après le retour du réseau : URL /binome/rooms, statut affiché « 3 / 12 joueurs / En attente / 1 orphelin »"
+    },
+    {
+      "id": "H1",
+      "text": "après rechargement : URL /binome/rooms, bouton « Prêt » visible = true"
+    },
+    {
+      "id": "H1",
+      "text": "vote des personnages : 2/3 acceptés, partie en attente du joueur absent"
+    },
+    {
+      "id": "H4",
+      "text": "18 s après la question, toujours pas de fenêtre de réponse : true"
+    },
+    {
+      "id": "H4",
+      "text": "après « Rafraîchir » : fenêtre de réponse ouverte = true"
+    },
+    {
+      "id": "H6",
+      "text": "salon affiché : TY7B7V ; salons créés : JGOAXA, TY7B7V"
+    }
+  ],
+  "problems": [],
+  "shots": "/private/tmp/claude-501/s/222175658532/scratchpad/qa/shots"
+}

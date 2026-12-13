@@ -201,6 +201,12 @@ const correctingActionId = ref(null)
 let stopConnectionWatch = null
 let hiddenAt = null
 let syncing = false
+// Une resync demandée pendant qu'une autre tourne est rejouée ensuite : la
+// première a pu lire l'état AVANT l'abonnement confirmé (events perdus).
+let resyncAgain = false
+// Page quittée : un onMounted encore en attente (chargement lent) ne doit plus
+// s'abonner, sinon l'abonnement survit à la page (joueur vu « en ligne »).
+let disposed = false
 
 // ─── COMPUTED ─────────────────────────────────────────────────────────────────
 
@@ -293,15 +299,16 @@ const blocker = computed(() => {
       .filter(a => a.round_id === currentRound.value.id && a.player?.id === cp)
       .at(-1)
 
-  if (!last) return {playerId: cp, reason: 'turn'}
+  // actionId : l'action attendue, renvoyée au serveur par « Passer » (skipBlockedTurn)
+  if (!last) return {playerId: cp, reason: 'turn', actionId: null}
   if (last.type === 'question' && last.is_valid && last.answer == null) {
-    return {playerId: last.target_player?.id, reason: 'answer'}
+    return {playerId: last.target_player?.id, reason: 'answer', actionId: last.id}
   }
   if (last.type === 'question' && isCardDrawOpen(last)) {
-    return {playerId: cp, reason: 'draw'}
+    return {playerId: cp, reason: 'draw', actionId: last.id}
   }
   if (last.type === 'accusation' && last.accusation_confirmed == null) {
-    return {playerId: last.target_player?.id, reason: 'accusation'}
+    return {playerId: last.target_player?.id, reason: 'accusation', actionId: last.id}
   }
   return null
 })
@@ -568,7 +575,11 @@ function restorePendingPrompts() {
 // Au réveil d'une app installée sur l'écran d'accueil, le réseau revient
 // parfois après l'appel : on réessaie quelques fois avant d'abandonner.
 async function resync({attempts = 3} = {}) {
-  if (syncing) return false
+  if (disposed) return false
+  if (syncing) {
+    resyncAgain = true
+    return false
+  }
   syncing = true
   try {
     for (let i = 0; i < attempts; i++) {
@@ -585,6 +596,10 @@ async function resync({attempts = 3} = {}) {
     return false
   } finally {
     syncing = false
+    if (resyncAgain) {
+      resyncAgain = false
+      resync()
+    }
   }
 }
 
@@ -644,6 +659,9 @@ onMounted(async () => {
   } finally {
     loading.value = false
   }
+  // Quittée pendant le chargement (bouton précédent) : onUnmounted est déjà
+  // passé, rien ne doit plus s'abonner ni toucher à la connexion partagée.
+  if (disposed) return
 
   resetEcho()
   const {joinGame, joinPlayerChannel, onConnectionChange} = useReverb(myPlayerId.value)
@@ -681,6 +699,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  disposed = true
   stopConnectionWatch?.()
   clearInterval(clock)
   clearTimeout(noticeTimer)
@@ -699,6 +718,9 @@ onUnmounted(() => {
 
 function handleHere(list) {
   // `here` = abonnement à game.{id} réussi (initial ou après réabonnement).
+  // Les events publiés entre la lecture de l'état et ce moment sont perdus
+  // (question posée pendant l'ouverture de la page) : on relit l'état.
+  resync()
   subscriptionFailed.value = false
   members.value = new Map(list.map(m => [m.id, m.pseudo]))
   const stamp = Date.now()
@@ -866,9 +888,12 @@ async function skipBlockedTurn() {
   skipping.value = true
   error.value = null
   try {
-    await gameService.skipTurn(gameId, myPlayerId.value)
+    // Le serveur refuse si la partie attend désormais autre chose (l'accusé
+    // vient de confirmer…) : sinon le passage frapperait le tour suivant.
+    await gameService.skipTurn(gameId, myPlayerId.value, blocker.value)
   } catch (e) {
     error.value = apiErrorMessage(e, 'Impossible de passer ce tour.')
+    if (e.response?.status === 409) resync()
   } finally {
     skipping.value = false
   }

@@ -1,0 +1,178 @@
+{
+  "results": [
+    {
+      "ok": false,
+      "id": "A11/H1",
+      "message": "joueur hors ligne au lancement : à son retour, la page bascule sur la partie"
+    },
+    {
+      "ok": false,
+      "id": "A11/H1",
+      "message": "… ou au moins après un rechargement de la page"
+    },
+    {
+      "ok": true,
+      "id": "E4",
+      "message": "joueur hors ligne à la fin : au retour, l'écran de fin et les scores s'affichent"
+    },
+    {
+      "ok": true,
+      "id": "E1",
+      "message": "tableau des scores : 3 lignes (3)"
+    },
+    {
+      "ok": true,
+      "id": "E5",
+      "message": "rechargement de l'écran de fin : scores toujours affichés"
+    },
+    {
+      "ok": false,
+      "id": "H8",
+      "message": "rejouer avec les mêmes joueurs : retaper le code de son salon ramène dans le salon",
+      "detail": " Tu es déjà dans ce salon."
+    },
+    {
+      "ok": true,
+      "id": "A7",
+      "message": "lancement : la page du joueur bascule sur la partie"
+    },
+    {
+      "ok": true,
+      "id": "X5",
+      "message": "« suivant » : retour sur la partie, écran du vote affiché"
+    },
+    {
+      "ok": true,
+      "id": "N10",
+      "message": "deux onglets du même joueur : la question s'affiche dans les deux"
+    },
+    {
+      "ok": true,
+      "id": "S3",
+      "message": "question contenant du HTML : affichée en texte, rien n'est exécuté",
+      "detail": {
+        "literal": "« <img src=x onerror=\"window.__xss=1\">Est-il bleu ? »",
+        "injected": false
+      }
+    },
+    {
+      "ok": true,
+      "id": "C8",
+      "message": "rechargement avec une question en attente : la fenêtre de réponse revient"
+    },
+    {
+      "ok": true,
+      "id": "N10",
+      "message": "réponse dans un onglet : la fenêtre se ferme dans l'autre"
+    },
+    {
+      "ok": true,
+      "id": "C8",
+      "message": "réponse donnée par l'interface enregistrée (oui)",
+      "detail": "yes"
+    },
+    {
+      "ok": true,
+      "id": "C8",
+      "message": "rechargement avec une accusation en attente : la fenêtre de confirmation revient"
+    },
+    {
+      "ok": true,
+      "id": "U4",
+      "message": "erreur 500 à l'envoi : message affiché, bouton de nouveau actif",
+      "detail": {
+        "err500": "Erreur serveur simulée.",
+        "enabled": true
+      }
+    },
+    {
+      "ok": true,
+      "id": "U4",
+      "message": "coupure réseau à l'envoi : un message d'erreur s'affiche",
+      "detail": "Erreur lors de l'envoi de la question."
+    },
+    {
+      "ok": true,
+      "id": "U2",
+      "message": "serveur lent : le bouton est désactivé pendant l'envoi (pas de double envoi)"
+    },
+    {
+      "ok": true,
+      "id": "U2",
+      "message": "réponse lente puis succès : une seule question enregistrée, fenêtre fermée",
+      "detail": {
+        "done": 1
+      }
+    },
+    {
+      "ok": true,
+      "id": "X4",
+      "message": "jeton refusé (401) en pleine partie : renvoi vers la connexion"
+    },
+    {
+      "ok": true,
+      "id": "S3",
+      "message": "pseudo contenant du HTML affiché en texte dans le salon",
+      "detail": {
+        "raw": 1,
+        "tag": 0
+      }
+    },
+    {
+      "ok": true,
+      "id": "U1",
+      "message": "aucun défilement horizontal (98 mesures : 14 écrans × 7 tailles)",
+      "detail": []
+    },
+    {
+      "ok": false,
+      "id": "JS",
+      "message": "aucune erreur JavaScript ni réponse 5xx dans les pages",
+      "detail": [
+        "N7-invité JS : /127.0.0.1:18101/binome/api/reactions due to access control checks."
+      ]
+    }
+  ],
+  "observations": [
+    {
+      "id": "H1",
+      "text": "20 s après le retour du réseau : URL /binome/rooms, statut affiché « 3 / 12 joueurs / En attente / 1 orphelin »"
+    },
+    {
+      "id": "H1",
+      "text": "après rechargement : URL /binome/rooms, bouton « Prêt » visible = true"
+    },
+    {
+      "id": "H1",
+      "text": "vote des personnages : 2/3 acceptés, partie en attente du joueur absent"
+    },
+    {
+      "id": "H8",
+      "text": "après « Retour à l'accueil » puis /rooms : salon de la partie affiché = false"
+    },
+    {
+      "id": "H8",
+      "text": "message affiché : «  Tu es déjà dans ce salon. »"
+    },
+    {
+      "id": "H8",
+      "text": "un nouveau venu rejoint l'ancien salon (hôte absent) → 200"
+    },
+    {
+      "id": "E7",
+      "text": "clés locales après la partie : chatAnonId, profile"
+    },
+    {
+      "id": "X5",
+      "text": "« précédent » depuis la partie → /binome/rooms, fenêtre affichée = true"
+    },
+    {
+      "id": "U1",
+      "text": "écrans mesurés : salon-hote, vote, mon-tour, attente, fenetre-question, fenetre-reponse, fin, accueil, hall, regles, historique, profil, idees, connexion"
+    }
+  ],
+  "problems": [
+    "N7-invité JS : /127.0.0.1:18101/binome/api/reactions due to access control checks."
+  ],
+  "shots": "/private/tmp/claude-501/s/222175658532/scratchpad/qa/shots-webkit"
+}

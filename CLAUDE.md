@@ -66,9 +66,22 @@ remains. Details in `docs/regles-du-jeu.md`.
 - Every business operation runs in ONE SQLite transaction (`BEGIN IMMEDIATE`, single writer) and
   returns the HTTP body + the events to publish **after commit** (`server/src/services/mod.rs`).
   Sensitive transitions stay conditional updates (`answer IS NULL`, `card_draw_status`, …).
+- A game ends once (QA audit 2026-12-13, migration 13): `play::end_game` only touches an
+  `in_progress` game, `answer` / `confirm` refuse a finished one, and `game_stats` has a unique
+  (`game_id`, `player_pseudo`) index. `skip-turn` takes the blocker the host saw
+  (`expected_reason` / `expected_player_id` / `expected_action_id`) and refuses (409) if it changed.
+  Pages that listen to a channel re-read the state after every confirmed (re)subscription (`here`)
+  and never subscribe after unmount (`disposed` flag in `RoomPage` / `RoundPage`). Buttons that
+  send lock while in flight; `ready` takes the wanted state; `join` lets a returning member back in
+  (200, no new `player.joined`); pseudos with invisible characters are refused (`V::pseudo`).
+  Audit report and bench: `docs/qa/`, `tests/e2e/qa/`.
 - Real-time: in-memory hub (`server/src/realtime/`), channels `room.{id}` / `game.{id}`
   (presence, deduplicated per player), `player.{id}` (private), `lobby` (public). Authorization
-  at subscribe time (room member / game player or spectator / own `player.{id}`). Presence checks (« pseudo
+  at subscribe time (room member / game player or spectator / own `player.{id}`), so losing it
+  must revoke server-side: kick / leave / admin removal → `Followup::Evict` (`rooms::evictions`);
+  token revoked (password set, profile erased) → `Followup::Disconnect` closes all the player's
+  sockets with code 4001, and the front calls `renewRealtimeToken()` after setting a password.
+  Presence checks (« pseudo
   already connected », « player offline ») read the hub, no HTTP call.
 - Front WebSocket access goes entirely through `frontend/src/sockets/useReverb.js` (name and API
   kept from the Echo era). Instantiate it inside a function, and call `resetEcho()` after

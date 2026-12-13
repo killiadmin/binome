@@ -1,0 +1,84 @@
+{
+  "results": [
+    {
+      "ok": true,
+      "id": "E4",
+      "message": "joueur hors ligne à la fin : au retour, l'écran de fin et les scores s'affichent"
+    },
+    {
+      "ok": true,
+      "id": "E1",
+      "message": "tableau des scores : 3 lignes (3)"
+    },
+    {
+      "ok": true,
+      "id": "E5",
+      "message": "rechargement de l'écran de fin : scores toujours affichés"
+    },
+    {
+      "ok": false,
+      "id": "H8",
+      "message": "rejouer avec les mêmes joueurs : retaper le code de son salon ramène dans le salon",
+      "detail": " Tu es déjà dans ce salon."
+    },
+    {
+      "ok": false,
+      "id": "A7",
+      "message": "lancement : la page du joueur bascule sur la partie"
+    },
+    {
+      "ok": false,
+      "id": "X5",
+      "message": "« suivant » : retour sur la partie, écran du vote affiché"
+    },
+    {
+      "ok": false,
+      "id": "n6",
+      "message": "scénario interrompu : locator.click: Timeout 30000ms exceeded."
+    },
+    {
+      "ok": true,
+      "id": "S3",
+      "message": "pseudo contenant du HTML affiché en texte dans le salon",
+      "detail": {
+        "raw": 1,
+        "tag": 0
+      }
+    },
+    {
+      "ok": false,
+      "id": "n7",
+      "message": "scénario interrompu : locator.waitFor: Timeout 15000ms exceeded."
+    },
+    {
+      "ok": true,
+      "id": "JS",
+      "message": "aucune erreur JavaScript ni réponse 5xx dans les pages",
+      "detail": []
+    }
+  ],
+  "observations": [
+    {
+      "id": "H8",
+      "text": "après « Retour à l'accueil » puis /rooms : salon de la partie affiché = false"
+    },
+    {
+      "id": "H8",
+      "text": "message affiché : «  Tu es déjà dans ce salon. »"
+    },
+    {
+      "id": "H8",
+      "text": "un nouveau venu rejoint l'ancien salon (hôte absent) → 200"
+    },
+    {
+      "id": "E7",
+      "text": "clés locales après la partie : chatAnonId, profile"
+    },
+    {
+      "id": "X5",
+      "text": "« précédent » depuis la partie → /binome/up, proposition de reprendre la partie = false"
+    }
+  ],
+  "problems": [],
+  "shots": "/private/tmp/claude-501/s/222175658532/scratchpad/qa/shots"
+}

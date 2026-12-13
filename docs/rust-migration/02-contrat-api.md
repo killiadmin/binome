@@ -1305,7 +1305,7 @@ $.message                                        string
 
 ### `POST /api/rooms`
 
-Créer un salon (`409` si le pseudo est connecté ailleurs) — accès : public
+Créer un salon (`409` si le pseudo est connecté ailleurs, `422` s'il contient un caractère invisible) — accès : public
 
 Statuts observés : `201`, `403`, `409`, `422`
 
@@ -1337,7 +1337,7 @@ $.room.max_players                               int
 
 ### `POST /api/rooms/join`
 
-Rejoindre par code (mêmes `409`) — accès : public
+Rejoindre par code (mêmes refus) ; un membre qui revient retrouve sa place (`200`, sans `player.joined`), même salon verrouillé, complet ou en partie — accès : public
 
 Statuts observés : `200`, `403`, `409`, `422`
 
@@ -1428,7 +1428,7 @@ $.reveal_to_eliminated                           bool
 
 ### `PATCH /api/rooms/:room/ready`
 
-Bascule prêt / pas prêt — accès : membre
+`{ player_id, ready? }` : `ready` = état voulu (envoi répété sans effet ni event) ; sans lui, bascule prêt / pas prêt — accès : membre
 
 Statuts observés : `200`, `403`, `422`
 
@@ -1465,7 +1465,7 @@ $.status                                         string
 
 ### `DELETE /api/rooms/:room/leave`
 
-Quitter (`409` si joueur de la partie en cours) — accès : membre
+Quitter (`409` si joueur de la partie en cours) ; le serveur le désabonne de `room.{id}` — accès : membre
 
 Statuts observés : `200`, `422`
 
@@ -1735,7 +1735,7 @@ $.message                                        string
 
 ### `POST /api/games/:game/skip-turn`
 
-Passer le tour d'un joueur déconnecté — accès : hôte
+Passer le tour d'un joueur déconnecté ; `expected_reason` / `expected_player_id` / `expected_action_id` facultatifs (blocage vu) : `409` si la partie attend autre chose — accès : hôte
 
 Statuts observés : `200`, `409`
 

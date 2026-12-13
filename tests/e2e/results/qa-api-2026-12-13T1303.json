@@ -1,0 +1,350 @@
+{
+  "target": "http://127.0.0.1:18101/binome",
+  "tag": "h34hf",
+  "timings": {
+    "voteBlock": 31.59,
+    "realtime": 6.492,
+    "security": 0.211,
+    "restartDuringDraw": 36.079
+  },
+  "checks": [
+    {
+      "ok": true,
+      "message": "jeton admin : 64 caractères hexadécimaux"
+    },
+    {
+      "ok": false,
+      "message": "H2 vote des personnages : l'hôte a un recours contre un joueur hors ligne qui ne vote pas",
+      "detail": {
+        "skip": [
+          409,
+          "Les joueurs choisissent encore leurs personnages."
+        ],
+        "exclude": [
+          409,
+          "Les joueurs choisissent encore leurs personnages."
+        ],
+        "accepted": [
+          787,
+          788
+        ],
+        "voting": true
+      }
+    },
+    {
+      "ok": true,
+      "message": "R2/H5 ordre des events (12 votes simultanés × 3 parties) : séquences monotones, round.started unique",
+      "detail": {
+        "violations": 0,
+        "sur": 36,
+        "exemples": []
+      }
+    },
+    {
+      "ok": true,
+      "message": "R1 abonnement répété au même canal : chaque event reçu une seule fois",
+      "detail": {
+        "recus": 1
+      }
+    },
+    {
+      "ok": true,
+      "message": "X1 rafale de 35 réactions : limite 429, aucune erreur 500",
+      "detail": {
+        "200": 30,
+        "429": 5
+      }
+    },
+    {
+      "ok": true,
+      "message": "R5 ancien jeton refusé en HTTP → 401"
+    },
+    {
+      "ok": true,
+      "message": "R5 ancien jeton refusé en HTTP : message d'erreur présent"
+    },
+    {
+      "ok": false,
+      "message": "R5/H10 connexion temps réel ouverte avec un jeton révoqué : plus d'events",
+      "detail": {
+        "events_recus": 1
+      }
+    },
+    {
+      "ok": true,
+      "message": "R5 nouvelle connexion avec l'ancien jeton : canal privé refusé",
+      "detail": "refusé 403"
+    },
+    {
+      "ok": false,
+      "message": "R4 un joueur parti du salon ne reçoit plus ses events (désabonnement côté serveur)",
+      "detail": {
+        "recus": 1
+      }
+    },
+    {
+      "ok": true,
+      "message": "B7/S1 /me d'un autre joueur avec son propre jeton → 403"
+    },
+    {
+      "ok": true,
+      "message": "B7/S1 /me d'un autre joueur avec son propre jeton : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "B7/S1 /me sans jeton → 401"
+    },
+    {
+      "ok": true,
+      "message": "B7/S1 /me sans jeton : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "B7/S1 /me avec un jeton falsifié → 401"
+    },
+    {
+      "ok": true,
+      "message": "B7/S1 /me avec un jeton falsifié : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "B7 vue omnisciente par un joueur non éliminé → 403"
+    },
+    {
+      "ok": true,
+      "message": "B7 vue omnisciente par un joueur non éliminé : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "B7 récap d'une partie en cours → 409"
+    },
+    {
+      "ok": true,
+      "message": "B7 récap d'une partie en cours : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "B7 historique d'une partie en cours → 404"
+    },
+    {
+      "ok": true,
+      "message": "B7 aucun personnage dans GET /games ni dans les events de la partie",
+      "detail": []
+    },
+    {
+      "ok": true,
+      "message": "R5 anonyme : abonnement à room refusé",
+      "detail": 403
+    },
+    {
+      "ok": true,
+      "message": "R5 anonyme : abonnement à game refusé",
+      "detail": 403
+    },
+    {
+      "ok": true,
+      "message": "R5 anonyme : abonnement à player refusé",
+      "detail": 403
+    },
+    {
+      "ok": true,
+      "message": "R5 joueur étranger : abonnement à room refusé",
+      "detail": 403
+    },
+    {
+      "ok": true,
+      "message": "R5 joueur étranger : abonnement à game refusé",
+      "detail": 403
+    },
+    {
+      "ok": true,
+      "message": "R5 joueur étranger : abonnement à player refusé",
+      "detail": 403
+    },
+    {
+      "ok": true,
+      "message": "S2 réglages par un invité → 403"
+    },
+    {
+      "ok": true,
+      "message": "S2 réglages par un invité : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "S2 verrou par un invité → 403"
+    },
+    {
+      "ok": true,
+      "message": "S2 verrou par un invité : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "S2 exclusion du salon par un invité → 403"
+    },
+    {
+      "ok": true,
+      "message": "S2 exclusion du salon par un invité : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "S1 « prêt » au nom d'un autre → 403"
+    },
+    {
+      "ok": true,
+      "message": "S1 « prêt » au nom d'un autre : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "S1 passer le tour au nom de l'hôte → 403"
+    },
+    {
+      "ok": true,
+      "message": "S1 passer le tour au nom de l'hôte : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "X3 question de 501 caractères → 422"
+    },
+    {
+      "ok": true,
+      "message": "X3 question de 501 caractères : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "X3 question vide (espaces) → 422"
+    },
+    {
+      "ok": true,
+      "message": "X3 question vide (espaces) : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "X3 cible inexistante → 422"
+    },
+    {
+      "ok": true,
+      "message": "X3 cible inexistante : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "X3 cible non numérique → 422"
+    },
+    {
+      "ok": true,
+      "message": "X3 cible non numérique : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "X3 identifiant de partie hors limites → 404"
+    },
+    {
+      "ok": true,
+      "message": "X3 JSON corrompu : erreur client, pas 500",
+      "detail": 422
+    },
+    {
+      "ok": true,
+      "message": "X3 corps de 3 Mo : refusé proprement",
+      "detail": 422
+    },
+    {
+      "ok": true,
+      "message": "S3 question HTML stockée telle quelle (l'échappement est au rendu, vérifié dans le navigateur)"
+    },
+    {
+      "ok": true,
+      "message": "X3 pseudo blanc → 422"
+    },
+    {
+      "ok": true,
+      "message": "X3 pseudo blanc : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "X3 pseudo d'un caractère → 422"
+    },
+    {
+      "ok": true,
+      "message": "X3 pseudo d'un caractère : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "X3 pseudo de 21 caractères → 422"
+    },
+    {
+      "ok": true,
+      "message": "X3 pseudo de 21 caractères : message d'erreur présent"
+    },
+    {
+      "ok": false,
+      "message": "S3 pseudo avec caractère invisible : même joueur (pas d'usurpation visuelle)",
+      "detail": {
+        "status": 200,
+        "id1": 838,
+        "id2": 839
+      }
+    },
+    {
+      "ok": true,
+      "message": "C5 la cible tente de tirer la carte → 409"
+    },
+    {
+      "ok": true,
+      "message": "C5 la cible tente de tirer la carte : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "C5 décider avant d'avoir tiré → 409"
+    },
+    {
+      "ok": true,
+      "message": "C5 décider avant d'avoir tiré : message d'erreur présent"
+    },
+    {
+      "ok": false,
+      "message": "C5/X6 tirage ouvert pendant un redémarrage : expiré à l'échéance, le tour avance",
+      "detail": {
+        "card_draw": {
+          "card_count": 3,
+          "deadline": "2026-12-13T13:03:08+00:00",
+          "status": "done"
+        },
+        "current": {
+          "current_player_id": 842,
+          "id": 255,
+          "number": 1
+        }
+      }
+    }
+  ],
+  "observations": [
+    {
+      "id": "H2",
+      "text": "joueur prêt puis navigateur fermé : toujours is_ready=1 dans le salon"
+    },
+    {
+      "id": "H2",
+      "text": "lancement avec un joueur prêt mais hors ligne → 201"
+    },
+    {
+      "id": "R5",
+      "text": "pose d'un mot de passe → 200"
+    },
+    {
+      "id": "S2",
+      "text": "passer le tour par un invité → 409 « Seul l'hôte peut décider pour un joueur déconnecté. » (les autres refus d'hôte sont en 403)"
+    },
+    {
+      "id": "S3",
+      "text": "pseudo HTML « <b>qa</b> » → 200"
+    },
+    {
+      "id": "C5",
+      "text": "serveur de test redémarré en 0.7 s, tirage ouvert"
+    }
+  ],
+  "cleanup": {
+    "games": 7,
+    "players": 57
+  }
+}

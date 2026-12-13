@@ -221,6 +221,11 @@ Deux helpers complètent le singleton :
   Utilisé par les channels qui ne sont pas re-souscrits par la page appelante, comme le chat du hall.
 - `hasEcho()` — savoir si le singleton existe, pour éviter de rouvrir une connexion juste pour la fermer
   dans un `onUnmounted`.
+- `renewRealtimeToken()` — le jeton a changé sans changer de joueur (mot de passe posé :
+  `PasswordPromptModal`, `ProfilePage`). Le serveur ferme alors les connexions ouvertes avec
+  l'ancien jeton (code `4001`, audit QA-15) ; cette fonction rouvre aussitôt avec le nouveau en
+  gardant les canaux. Sans elle (autre appareil), le client attend 5 s avant de retenter, en
+  visiteur puisque son jeton est révoqué.
 
 **Autorisation** : faite par le serveur à chaque abonnement (mêmes règles qu'avant), sans
 requête HTTP séparée. Refus → callback `onError`.
@@ -309,11 +314,12 @@ La session du joueur est stockée dans `localStorage` sous la clé `session` :
 
 ```
 handleCreateGame() → saveSession()
-handleJoinGame()   → saveSession()
+handleJoinGame()   → saveSession()   (ou enterGame() : membre qui revient pendant la partie)
 handleStartGame()  → saveSession() (ajoute gameId)
-onGameStarted      → saveSession() (ajoute gameId)
+onGameStarted      → enterGame() → saveSession() (ajoute gameId)
 handleLeaveRoom()  → clearSession()
-onMounted          → restoreSession() → roomService.get() → initLobby()
+onMounted          → restoreSession() → roomService.get() → initLobby()   (ou enterGame() si partie en cours)
+onHere (salon)     → refreshRoom() → roomService.get()                   (à chaque (ré)abonnement)
 ```
 
 ### `restoreSession()`
@@ -325,10 +331,32 @@ et reconstruit la session à partir du salon / de la partie du profil
 Au `onMounted` de `RoomPage`, si une session existe :
 1. Appelle `GET /api/rooms/{roomId}` pour vérifier que la room existe encore
 2. Restaure le state Vue
-3. Appelle `resetEcho()` pour recréer l'instance avec le bon `playerId`
-4. Appelle `initLobby()` pour se reconnecter au channel WebSocket
+3. Si le salon a une partie en cours (`current_game_id`, lancée pendant une coupure) →
+   `enterGame()` : session avec `gameId`, puis `RoundPage` (comme à `game.started`)
+4. Sinon appelle `resetEcho()` pour recréer l'instance avec le bon `playerId`
+5. Puis `initLobby()` pour se reconnecter au channel WebSocket
 
 Si la room n'existe plus → `clearSession()`.
+
+**Rattrapage** (audit QA-01, QA-12) : les events manqués pendant une coupure ne sont pas rejoués.
+À chaque abonnement confirmé au salon (`onHere` : premier abonnement et réabonnement après
+reconnexion), `refreshRoom()` relit `GET /api/rooms/{roomId}` : partie lancée entre-temps →
+`enterGame()` ; plus membre → retour au hall ; sinon joueurs, hôte et réglages remis à jour.
+La présence n'est jamais prise dans les listes du serveur : `keepOnline()` garde celle de chacun.
+
+**Partie en cours à la reprise** (audit QA-17) : la fenêtre « Partie en cours » affiche
+`pendingGameCode`, pas `gameCode`, qui ferait afficher derrière elle un salon jamais chargé
+(« 0 / 12 joueurs ») : elle s'ouvre sur le fond de l'accueil.
+
+**Double envoi** (audit QA-11) : « Créer » et « Rejoindre » (`entering`) et « Prêt »
+(`readyPending`) n'envoient qu'une requête à la fois, boutons désactivés pendant l'envoi.
+« Prêt » envoie l'état voulu (`roomService.ready(roomId, playerId, ready)`) et applique la liste
+de la réponse (`keepOnline`) sans attendre `player.ready`.
+
+**Page quittée pendant le chargement** (audit QA-07) : `restoreSession()` et le `onMounted` de
+`RoundPage` sont asynchrones. Un drapeau `disposed` (posé par `onUnmounted`) est relu après chaque
+`await` : une page déjà quittée ne s'abonne plus (sinon l'abonnement survivait à la page et le
+joueur restait « en ligne » pour le serveur).
 
 ---
 
@@ -398,11 +426,11 @@ Page principale du lobby. Gère :
 
 | Event reçu | Action dans le state |
 |---|---|
-| `player.joined` | `players.value = data.players` |
-| `player.ready` | `players.value = data.players` |
+| `player.joined` | `keepOnline(data.players)` (liste du serveur, présence gardée) |
+| `player.ready` | `keepOnline(data.players)` |
 | `room.settings.updated` | `gameMode` / `cosmosId` mis à jour chez tous les joueurs |
-| `player.left` | `players.value = data.players` + update `hostId` si transfert |
-| `game.started` | Redirect vers `RoundPage` avec `gameId` (payload : `players[]` à plat + `has_orphan`, jamais les binômes) |
+| `player.left` | `keepOnline(data.players)` + update `hostId` si transfert |
+| `game.started` | `enterGame()` : redirect vers `RoundPage` avec `gameId` (payload : `players[]` à plat + `has_orphan`, jamais les binômes) |
 
 #### Photo de profil
 
@@ -523,11 +551,17 @@ Page de jeu principale. Gère :
   obligatoire) et « Exclure » (modale de confirmation). Les autres voient « en attente de son
   retour ou de la décision de l'hôte », ou « la partie attend son retour » si c'est l'hôte qui
   est parti. Le serveur revérifie la présence dans sa propre table de présence.
+  « Passer » envoie le blocage affiché (`blocker` : `reason`, `playerId`, `actionId` →
+  `expected_*`) : si la partie attend autre chose entre-temps (l'accusé vient de confirmer), le
+  serveur refuse (`409`) et la page se resynchronise, au lieu de sauter le tour suivant (QA-05).
 - **Exclusion** (`player.excluded`) : l'exclu et son binôme passent éliminés (badge « 🚪 exclu »),
   l'action annulée (`cancelled_action_id`) est retirée de l'historique et son auteur peut rejouer.
 - **Reconnexion** : `onConnectionChange()` (useReverb) affiche « Connexion perdue » et, au retour
   à `connected`, appelle `resync()` → `loadGameState()` (même fonction que le chargement initial :
-  actions, round, `hasPlayed`, modales en attente via `restorePendingPrompts()`). Même resync au
+  actions, round, `hasPlayed`, modales en attente via `restorePendingPrompts()`). Même resync à
+  chaque abonnement confirmé à `game.{id}` (`handleHere`, premier compris : une question posée
+  entre la lecture de l'état et l'abonnement ouvrait sinon jamais sa fenêtre, audit QA-06) ; une
+  resync demandée pendant qu'une autre tourne est rejouée ensuite (`resyncAgain`). Même resync au
   retour sur l'onglet après plus de 3 s masqué (`visibilitychange`, téléphone verrouillé) et sur
   `pageshow` (bfcache). `resync()` réessaie 3 fois (réseau pas encore revenu au réveil). Bouton
   **Rafraîchir** (à côté du bloc-notes) : `resync()` à la demande, ou vrai rechargement si la socket

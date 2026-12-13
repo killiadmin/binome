@@ -1,0 +1,59 @@
+{
+  "results": [
+    {
+      "ok": true,
+      "id": "R5",
+      "message": "mot de passe posé depuis le salon : ancienne connexion fermée, la page revient aussitôt avec son nouveau jeton",
+      "detail": {
+        "leaving": 1,
+        "retour": true
+      }
+    },
+    {
+      "ok": true,
+      "id": "R5",
+      "message": "après la pose du mot de passe, la page reçoit toujours les events du salon, sans erreur de connexion",
+      "detail": {
+        "pret_affiche": true,
+        "erreur": false
+      }
+    },
+    {
+      "ok": true,
+      "id": "S3",
+      "message": "pseudo contenant du HTML affiché en texte dans le salon",
+      "detail": {
+        "raw": 1,
+        "tag": 0
+      }
+    },
+    {
+      "ok": true,
+      "id": "U1",
+      "message": "aucun défilement horizontal (98 mesures : 14 écrans × 7 tailles)",
+      "detail": []
+    },
+    {
+      "ok": false,
+      "id": "JS",
+      "message": "aucune erreur JavaScript ni réponse 5xx dans les pages",
+      "detail": [
+        "N7-invité JS : /127.0.0.1:18101/binome/api/reactions due to access control checks."
+      ]
+    }
+  ],
+  "observations": [
+    {
+      "id": "U1",
+      "text": "écrans mesurés : salon-hote, vote, mon-tour, attente, fenetre-question, fenetre-reponse, fin, accueil, hall, regles, historique, profil, idees, connexion"
+    },
+    {
+      "id": "JS",
+      "text": "vus depuis la page : aucun rejet ni exception non interceptés"
+    }
+  ],
+  "problems": [
+    "N7-invité JS : /127.0.0.1:18101/binome/api/reactions due to access control checks."
+  ],
+  "shots": "/private/tmp/claude-501/s/222175658532/scratchpad/qa/shots-lot67"
+}

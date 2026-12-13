@@ -19,8 +19,8 @@ use crate::services::common::*;
 use crate::services::profile;
 use crate::realtime::hub::Event;
 use crate::services::play;
-use crate::services::rooms::{remove_player, room_channel};
-use crate::services::Out;
+use crate::services::rooms::{evictions, remove_player, room_channel};
+use crate::services::{Followup, Out};
 use crate::support::text::ci_key;
 
 /// Qui accède à l'administration (posé par le middleware `require_admin`).
@@ -136,10 +136,15 @@ pub fn remove_from_room(tx: &Transaction, env: &Env, player_id: i64) -> AppResul
         return Err(AppError::rule(format!("{} n'est dans aucun salon.", p.pseudo)));
     }
     let mut events = vec![];
+    let mut followups = vec![];
     for r in rooms {
+        // Pas dans une partie en cours (vérifié plus haut) : il perd aussi l'accès à celle du salon
+        followups.extend(evictions(r.id, current_game_id(tx, r.id)?, p.id));
         remove_player(tx, env, &r, p.id, &mut events)?;
     }
-    Ok(Out::message(&format!("{} a été retiré du salon.", p.pseudo)).with(events))
+    let mut out = Out::message(&format!("{} a été retiré du salon.", p.pseudo)).with(events);
+    out.followups = followups;
+    Ok(out)
 }
 
 /// `?with_games=1` (ou true / on / yes) : supprimer aussi les parties du joueur.
@@ -173,7 +178,7 @@ pub fn destroy_player(tx: &Transaction, env: &Env, role: AdminRole, player_id: i
         } else {
             format!("{} a été anonymisé : ses parties restent dans l'historique sous « Joueur supprimé ».", p.pseudo)
         };
-        return Ok(Out::message(&msg).with(events));
+        return Ok(Out::message(&msg).with(events).followup(Followup::Disconnect { player_id: p.id }));
     }
     let game_ids: Vec<i64> = tx.all(
         "SELECT b.game_id FROM binome_player bp JOIN binomes b ON b.id = bp.binome_id WHERE bp.player_id = ?1
@@ -193,7 +198,7 @@ pub fn destroy_player(tx: &Transaction, env: &Env, role: AdminRole, player_id: i
     } else {
         format!("{} et ses {} partie(s) ont été supprimés.", p.pseudo, game_ids.len())
     };
-    Ok(Out::message(&msg).with(events))
+    Ok(Out::message(&msg).with(events).followup(Followup::Disconnect { player_id: p.id }))
 }
 
 /// PATCH /admin/players/{player}/admin — désigne ou retire un administrateur

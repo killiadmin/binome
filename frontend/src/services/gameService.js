@@ -188,11 +188,18 @@ export const gameService = {
 
     /**
      * POST /games/{game}/skip-turn
-     * L'hôte passe le tour du joueur déconnecté qui met la partie en pause
+     * L'hôte passe le tour du joueur déconnecté qui met la partie en pause.
+     * `seen` : le blocage affiché ({ reason, playerId, actionId }) ; s'il a changé
+     * entre-temps, le serveur refuse (409) au lieu de passer le tour suivant.
      */
-    async skipTurn(gameId, playerId) {
+    async skipTurn(gameId, playerId, seen = null) {
         const res = await api.post(`/games/${gameId}/skip-turn`, {
             player_id: playerId,
+            ...(seen && {
+                expected_reason: seen.reason,
+                expected_player_id: seen.playerId ?? null,
+                expected_action_id: seen.actionId ?? null,
+            }),
         })
         return res.data
     },

@@ -110,10 +110,17 @@ fn alive_ordered(c: &impl Q, game_id: i64) -> AppResult<Vec<Seat>> {
     Ok(s)
 }
 
-fn validate_turn(g: &Game, r: &Round, player_id: i64) -> AppResult<()> {
+/// Partie close (fin normale, exclusion, arrêt par l'administrateur) : plus
+/// rien ne compte, pas même une réponse ou une confirmation restée en attente.
+fn assert_in_progress(g: &Game) -> AppResult<()> {
     if !g.in_progress() {
         return Err(AppError::rule("La partie est terminée."));
     }
+    Ok(())
+}
+
+fn validate_turn(g: &Game, r: &Round, player_id: i64) -> AppResult<()> {
+    assert_in_progress(g)?;
     if r.current_player_id != player_id {
         return Err(AppError::rule("Ce n'est pas ton tour de jouer."));
     }
@@ -246,10 +253,18 @@ pub fn winners(seated: Vec<Seat>) -> Option<Vec<Seat>> {
 
 /// Clôt la partie : stats enregistrées, rounds fermés, `game.ended` (tout est révélé).
 /// `by_admin` : arrêt décidé depuis l'administration (aucun gagnant, migration 11).
+/// Une partie ne se termine qu'une fois : sur une partie déjà close, rien ne
+/// change (ni résultat, ni statistiques, ni mention « arrêtée par l'admin »).
 pub(crate) fn end_game(tx: &Transaction, game_id: i64, winners: &[Seat], by_admin: bool, events: &mut Events) -> AppResult<()> {
     let now = now_db();
     let stamp = by_admin.then_some(&now);
-    tx.run("UPDATE games SET status = 'finished', ended_by_admin_at = ?1, updated_at = ?2 WHERE id = ?3", (stamp, &now, game_id))?;
+    let ended = tx.run(
+        "UPDATE games SET status = 'finished', ended_by_admin_at = ?1, updated_at = ?2 WHERE id = ?3 AND status = 'in_progress'",
+        (stamp, &now, game_id),
+    )?;
+    if ended == 0 {
+        return Ok(());
+    }
     tx.run("UPDATE rounds SET is_finished = 1, updated_at = ?1 WHERE game_id = ?2 AND is_finished = 0", (&now, game_id))?;
     let winner_ids: Vec<i64> = winners.iter().map(|w| w.player_id).collect();
     let mut stats = score::compute_and_store(tx, game_id, &winner_ids)?;
@@ -424,7 +439,7 @@ fn asker_target(c: &impl Q, a: &Action) -> AppResult<(Player, Player)> {
 
 /// POST …/actions/{action}/answer
 pub fn answer(tx: &Transaction, game_id: i64, round_id: i64, action_id: i64, input: &Input) -> AppResult<Out> {
-    let (_, r, a) = scoped(tx, game_id, round_id, Some(action_id))?;
+    let (g, r, a) = scoped(tx, game_id, round_id, Some(action_id))?;
     let a = a.expect("action");
     let mut v = V::new(input);
     let pid = v.player(tx, "player_id")?;
@@ -432,6 +447,7 @@ pub fn answer(tx: &Transaction, game_id: i64, round_id: i64, action_id: i64, inp
     v.in_list("answer", value.as_ref(), &["yes", "no", "dont_know"]);
     v.finish()?;
     let (pid, value) = (pid.expect("validé"), value.expect("validé"));
+    assert_in_progress(&g)?;
 
     if a.target_player_id != Some(pid) {
         return Err(AppError::rule("Tu n'es pas le joueur ciblé par cette question."));
@@ -641,13 +657,16 @@ fn resolve_accusation(tx: &Transaction, a: &Action, correct: bool, events: &mut 
 
 /// POST …/actions/{action}/confirm
 pub fn confirm(tx: &Transaction, game_id: i64, round_id: i64, action_id: i64, input: &Input) -> AppResult<Out> {
-    let (_, _, a) = scoped(tx, game_id, round_id, Some(action_id))?;
+    let (g, _, a) = scoped(tx, game_id, round_id, Some(action_id))?;
     let a = a.expect("action");
     let mut v = V::new(input);
     let pid = v.player(tx, "player_id")?;
     let confirmed = v.req_bool("confirmed");
     v.finish()?;
     let (pid, confirmed) = (pid.expect("validé"), confirmed.expect("validé"));
+    // Une exclusion ou l'administrateur a pu clore la partie pendant l'attente :
+    // la confirmation ne doit ni éliminer ni rejouer la fin.
+    assert_in_progress(&g)?;
 
     if a.target_player_id != Some(pid) {
         return Err(AppError::rule("Tu n'es pas le joueur accusé."));
@@ -720,15 +739,31 @@ fn find_blocker(c: &impl Q, r: &Round) -> AppResult<(Player, &'static str, Optio
 }
 
 /// POST /games/{game}/skip-turn — hôte
+///
+/// `expected_reason` / `expected_player_id` / `expected_action_id` (facultatifs,
+/// envoyés par le front) : le blocage que l'hôte voyait en cliquant. S'il a
+/// changé entre-temps (l'accusé vient de confirmer, le tour est passé à
+/// quelqu'un d'autre…), refus : sinon le passage frapperait le blocage suivant
+/// et le tour avancerait deux fois.
 pub fn skip_turn(tx: &Transaction, env: &Env, game_id: i64, input: &Input) -> AppResult<Out> {
     let g = game_or_404(tx, game_id)?;
     let mut v = V::new(input);
     let pid = v.player(tx, "player_id")?;
+    let expected_reason = v.opt_str("expected_reason", None, None);
+    v.in_list("expected_reason", expected_reason.as_ref(), &["turn", "answer", "accusation", "draw"]);
+    let expected_player = v.opt_int("expected_player_id");
+    let expected_action = v.opt_int("expected_action_id");
     v.finish()?;
     let host = player_or_404(tx, pid.expect("validé"))?;
     assert_host_of_running_game(tx, &g, host.id, NOT_HOST)?;
     let r = current_round(tx, g.id)?.ok_or_else(|| AppError::rule("Aucun tour en cours."))?;
     let (blocker, reason, pending) = find_blocker(tx, &r)?;
+    if let Some(expected) = &expected_reason {
+        let seen = (expected.as_str(), expected_player, expected_action);
+        if seen != (reason, Some(blocker.id), pending.as_ref().map(|a| a.id)) {
+            return Err(AppError::rule("La partie a changé entre-temps : vérifie qui elle attend avant de passer un tour."));
+        }
+    }
     if reason == "answer" {
         return Err(AppError::rule(format!(
             "{} doit répondre à la question : attends son retour, ou exclus-le de la partie.",
@@ -937,5 +972,122 @@ mod tests {
         assert_eq!(over(vec![seat(1, 1, true), seat(1, 2, true), seat(3, 5, false)]), Some(vec![5]));
         // Aucune équipe intacte, un seul rescapé : il gagne seul
         assert_eq!(over(vec![seat(1, 1, false), seat(1, 2, true), seat(2, 3, true), seat(2, 4, true)]), Some(vec![1]));
+    }
+
+    // ─── Partie en base (audit QA : QA-03 fin de partie, QA-05 passage de tour) ──
+
+    use crate::http::input::Caller;
+    use axum::http::StatusCode;
+    use std::sync::Arc;
+
+    /// Partie de 4 en cours, vote terminé : binômes {1 (hôte), 2} et {3, 4} ;
+    /// round 1 au tour de 2. Personne n'est connecté (hub vide).
+    fn table(tag: &str) -> (std::path::PathBuf, crate::db::Db, Env) {
+        let dir = std::env::temp_dir().join(format!("binome-play-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::Db::open(&dir.join("t.sqlite")).unwrap();
+        db.with_writer(|c| {
+            c.execute_batch(
+                "INSERT INTO universes (id, name, slug) VALUES (1, 'U1', 'u1'), (2, 'U2', 'u2');
+                 INSERT INTO characters (id, universe_id, name, slug, forbidden_words) VALUES
+                   (1, 1, 'Alpha', 'alpha', '[]'), (2, 1, 'Beta', 'beta', '[]'), (3, 2, 'Gamma', 'gamma', '[]'), (4, 2, 'Delta', 'delta', '[]');
+                 INSERT INTO players (id, pseudo) VALUES (1, 'Hote'), (2, 'Bea'), (3, 'Cid'), (4, 'Dan');
+                 INSERT INTO rooms (id, code, created_by) VALUES (7, 'ABCDEF', 1);
+                 INSERT INTO games (id, room_id, status, characters_confirmed_at) VALUES (50, 7, 'in_progress', '2026-12-13 10:00:00');
+                 INSERT INTO binomes (id, game_id, universe_id) VALUES (1, 50, 1), (2, 50, 2);
+                 INSERT INTO binome_player (binome_id, player_id, character_id) VALUES (1, 1, 1), (1, 2, 2), (2, 3, 3), (2, 4, 4);
+                 INSERT INTO rounds (id, game_id, number, current_player_id) VALUES (60, 50, 1, 2);",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let env = Env { prefix: String::new(), hub: crate::realtime::hub::Hub::new(), profile_secret: Arc::new(b"s".to_vec()), admin_pseudo: None };
+        (dir, db, env)
+    }
+
+    /// Requête faite par `caller` (jeton valide de ce joueur).
+    fn by(caller: i64, body: Value) -> Input {
+        Input(body.as_object().expect("objet").clone(), Caller::Player(caller))
+    }
+
+    fn refused(r: AppResult<Out>) -> String {
+        match r {
+            Err(AppError::Status(code, msg)) if code == StatusCode::CONFLICT => msg,
+            Err(e) => panic!("409 attendu, obtenu {e:?}"),
+            Ok(_) => panic!("409 attendu, requête acceptée"),
+        }
+    }
+
+    /// QA-03 : une fois la partie close, réponse et confirmation restées en
+    /// attente sont refusées, et une seconde fin ne change rien.
+    #[test]
+    fn nothing_moves_after_the_end() {
+        let (dir, db, _) = table("fin");
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            tx.execute_batch(
+                "INSERT INTO actions (id, round_id, player_id, target_player_id, type, content, character_name, is_valid) VALUES
+                   (70, 60, 2, 3, 'accusation', 'Gamma', 'Gamma', 1),
+                   (71, 60, 2, 4, 'question', 'Est-ce un humain ?', NULL, 1);",
+            )?;
+            let stats = || tx.one::<i64>("SELECT COUNT(*) FROM game_stats WHERE game_id = 50", []);
+            let mut events = vec![];
+            end_game(&tx, 50, &[], true, &mut events)?;
+            assert_eq!((events.len(), stats()?), (1, 4), "arrêt par l'admin : game.ended, 4 lignes de score");
+
+            assert!(refused(confirm(&tx, 50, 60, 70, &by(3, json!({ "player_id": 3, "confirmed": true })))).contains("terminée"));
+            assert!(refused(answer(&tx, 50, 60, 71, &by(4, json!({ "player_id": 4, "answer": "yes" })))).contains("terminée"));
+            assert_eq!(tx.one::<i64>("SELECT is_eliminated FROM binome_player WHERE player_id = 3", [])?, 0);
+            assert_eq!(tx.one::<Option<String>>("SELECT answer FROM actions WHERE id = 71", [])?, None);
+
+            // Seconde fin par un autre chemin (gagnants désignés) : ignorée
+            let winners: Vec<Seat> = seats(&tx, 50)?.into_iter().filter(|s| s.binome_id == 1).collect();
+            let mut again = vec![];
+            end_game(&tx, 50, &winners, false, &mut again)?;
+            assert!(again.is_empty(), "aucun second game.ended");
+            assert_eq!(stats()?, 4, "aucune ligne de score en double");
+            assert!(tx.one::<Option<String>>("SELECT ended_by_admin_at FROM games WHERE id = 50", [])?.is_some(), "toujours « arrêtée »");
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// QA-05 : l'hôte passe le tour de l'accusé déconnecté pendant que celui-ci,
+    /// revenu, nie l'accusation. Le passage visait l'accusation : il ne doit pas
+    /// frapper le tour suivant (celui de l'accusé lui-même).
+    #[test]
+    fn skip_turn_checks_what_the_host_saw() {
+        let (dir, db, env) = table("passe");
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "INSERT INTO actions (id, round_id, player_id, target_player_id, type, content, character_name, is_valid) VALUES (70, 60, 2, 3, 'accusation', 'Delta', 'Delta', 1)",
+                [],
+            )?;
+            let turn = || tx.one::<i64>("SELECT current_player_id FROM rounds WHERE id = 60", []);
+            let seen_accusation = json!({ "player_id": 1, "expected_reason": "accusation", "expected_player_id": 3, "expected_action_id": 70 });
+
+            // L'accusé nie : le tour passe à lui (3)
+            confirm(&tx, 50, 60, 70, &by(3, json!({ "player_id": 3, "confirmed": false })))?;
+            assert_eq!(turn()?, 3);
+
+            // Le passage de l'hôte arrive ensuite : refusé, le tour de 3 n'est pas sauté
+            assert!(refused(skip_turn(&tx, &env, 50, &by(1, seen_accusation))).contains("a changé"));
+            assert_eq!(turn()?, 3);
+
+            // Ce que l'hôte voit maintenant (3 doit jouer, hors ligne) : accepté
+            let seen_turn = json!({ "player_id": 1, "expected_reason": "turn", "expected_player_id": 3, "expected_action_id": null });
+            skip_turn(&tx, &env, 50, &by(1, seen_turn))?;
+            assert_eq!(turn()?, 4);
+
+            // Ancien front (sans blocage attendu) : comportement d'avant, accepté
+            skip_turn(&tx, &env, 50, &by(1, json!({ "player_id": 1 })))?;
+            assert_eq!(tx.one::<i64>("SELECT COUNT(*) FROM rounds WHERE game_id = 50", [])?, 2, "round suivant ouvert");
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

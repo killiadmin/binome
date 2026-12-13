@@ -30,7 +30,7 @@ qu'après l'avoir reçu. L'event `binome.discovered`, écouté par le front, n'e
 | Event | Canal | Déclencheur | Observé |
 |---|---|---|---|
 | `player.joined` | `room.{id}` | Un joueur rejoint le salon | ✓ |
-| `player.ready` | `room.{id}` | Bascule prêt | ✓ |
+| `player.ready` | `room.{id}` | Changement de « prêt » (pas d'event si rien ne change) | ✓ |
 | `player.left` | `room.{id}` | Départ (+ `new_host_id` si l'hôte part) ; liste vide = salon fermé par l'admin | ✓ |
 | `room.settings.updated` | `room.{id}` | L'hôte change les réglages | ✓ |
 | `room.lock.updated` | `room.{id}` | L'hôte verrouille / déverrouille l'entrée du salon | ✓ |

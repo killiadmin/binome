@@ -5,7 +5,7 @@ import {BFormInput} from 'bootstrap-vue-next'
 import {profileService} from '../../services/profileService'
 import {logout, setProfile, updateProfilePlayer, profilePlayer} from '../../services/profile'
 import {resumeFromProfile} from '../../services/gameSession'
-import {resetEcho} from '../../sockets/useReverb'
+import {renewRealtimeToken, resetEcho} from '../../sockets/useReverb'
 import PlayerAvatar from '../../components/player/PlayerAvatar.vue'
 import AvatarEditor from '../../components/player/AvatarEditor.vue'
 import ReactionEditor from '../../components/game/ReactionEditor.vue'
@@ -162,6 +162,8 @@ async function savePassword() {
         ? await profileService.setPassword(pwd.value.next, pwd.value.current)
         : await profileService.removePassword(pwd.value.current)
     setProfile(data.token, data.player)
+    // Mot de passe posé : le serveur a fermé les connexions ouvertes avec l'ancien jeton
+    if (pwdMode.value === 'set') renewRealtimeToken()
     pwdMessage.value = data.message
     pwdMode.value = null
   } catch (e) {

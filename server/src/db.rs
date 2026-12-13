@@ -34,6 +34,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (10, include_str!("../migrations/0010_fiches_univers.sql")),
     (11, include_str!("../migrations/0011_fin_par_admin.sql")),
     (12, include_str!("../migrations/0012_emojis_prives.sql")),
+    (13, include_str!("../migrations/0013_scores_uniques.sql")),
 ];
 const READERS: usize = 4;
 
@@ -285,6 +286,7 @@ mod tests {
                  INSERT INTO rooms (id, code, created_by) VALUES (7, 'ABCDEF', 1);
                  INSERT INTO games (id, room_id, status) VALUES (41, 7, 'finished');
                  INSERT INTO game_stats (game_id, player_pseudo, character_name, score) VALUES (41, 'Hote', 'X', 9);
+                 INSERT INTO game_stats (game_id, player_pseudo, character_name, score) VALUES (41, 'hote', 'X', 18);
                  INSERT INTO games (id, room_id, status) VALUES (50, 7, 'finished');
                  DELETE FROM games WHERE id = 50;
                  INSERT INTO custom_reactions (id, name, image, created_by_pseudo) VALUES (3, 'Hote rit', 'data:x', 'Hote');",
@@ -297,7 +299,14 @@ mod tests {
 
         let db = Db::open(&path).unwrap();
         db.with_writer(|c| {
-            assert_eq!(c.one::<i64>("PRAGMA user_version", [])?, 12);
+            assert_eq!(c.one::<i64>("PRAGMA user_version", [])?, 13);
+            // Migration 13 : doublon de score (partie terminée deux fois) retiré, la
+            // première ligne reste ; un nouveau doublon est refusé par la base
+            assert_eq!(c.one::<i64>("SELECT COUNT(*) FROM game_stats WHERE game_id = 41", [])?, 1);
+            assert_eq!(c.one::<i64>("SELECT score FROM game_stats WHERE game_id = 41", [])?, 9);
+            assert!(c
+                .execute("INSERT INTO game_stats (game_id, player_pseudo, character_name) VALUES (41, 'HÔTE', 'X')", [])
+                .is_err());
             // Migration 12 : les emojis d'avant étaient partagés avec tous, ils restent publics
             assert_eq!(c.one::<i64>("SELECT is_public FROM custom_reactions WHERE id = 3", [])?, 1);
             // Migration 11 : les parties existantes ne sont pas marquées « arrêtées par l'admin »
@@ -332,7 +341,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(db.check().unwrap().contains("version du schéma : 12"));
+        assert!(db.check().unwrap().contains("version du schéma : 13"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

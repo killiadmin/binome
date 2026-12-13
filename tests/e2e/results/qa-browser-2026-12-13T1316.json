@@ -1,0 +1,36 @@
+{
+  "results": [
+    {
+      "ok": false,
+      "id": "N8",
+      "message": "« Abandonner » : la partie n'attend plus ce joueur",
+      "detail": {
+        "toujours_assis": true,
+        "vote_en_cours": true,
+        "acceptes": 2
+      }
+    },
+    {
+      "ok": true,
+      "id": "JS",
+      "message": "aucune erreur JavaScript ni réponse 5xx dans les pages",
+      "detail": []
+    }
+  ],
+  "observations": [
+    {
+      "id": "N8",
+      "text": "présence du joueur vue par l'hôte : room.258 joining → room.258 leaving"
+    },
+    {
+      "id": "N8",
+      "text": "après « Abandonner », créer un nouveau salon → 409 (alors que le joueur est toujours assis dans la partie 158)"
+    },
+    {
+      "id": "N8",
+      "text": "l'hôte tente d'exclure le joueur parti → 409 « Les joueurs choisissent encore leurs personnages. »"
+    }
+  ],
+  "problems": [],
+  "shots": "/private/tmp/claude-501/s/222175658532/scratchpad/qa/shots"
+}

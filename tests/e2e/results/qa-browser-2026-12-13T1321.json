@@ -1,0 +1,302 @@
+{
+  "results": [
+    {
+      "ok": false,
+      "id": "A11/H1",
+      "message": "joueur hors ligne au lancement : à son retour, la page bascule sur la partie"
+    },
+    {
+      "ok": false,
+      "id": "A11/H1",
+      "message": "… ou au moins après un rechargement de la page"
+    },
+    {
+      "ok": false,
+      "id": "B8/H4",
+      "message": "question reçue pendant l'ouverture de la page (abonnement lent) : la fenêtre de réponse s'ouvre"
+    },
+    {
+      "ok": true,
+      "id": "B8/H4",
+      "message": "témoin : question posée une fois la page abonnée → fenêtre de réponse ouverte"
+    },
+    {
+      "ok": false,
+      "id": "A6/H6",
+      "message": "double-clic sur « Créer une partie » (profil connecté) : un seul salon",
+      "detail": [
+        "GU6IOF",
+        "DVW2HT"
+      ]
+    },
+    {
+      "ok": false,
+      "id": "A6",
+      "message": "double appui rapide sur « Prêt » : le joueur finit prêt (un seul basculement pris en compte)",
+      "detail": {
+        "is_ready": 0
+      }
+    },
+    {
+      "ok": true,
+      "id": "H7",
+      "message": "joueur déconnecté affiché « hors ligne » dans le salon",
+      "detail": true
+    },
+    {
+      "ok": false,
+      "id": "H7",
+      "message": "après l'arrivée d'un autre joueur, le joueur déconnecté reste affiché « hors ligne »"
+    },
+    {
+      "ok": false,
+      "id": "H7",
+      "message": "après un « prêt », le joueur déconnecté reste affiché « hors ligne »"
+    },
+    {
+      "ok": true,
+      "id": "E4",
+      "message": "joueur hors ligne à la fin : au retour, l'écran de fin et les scores s'affichent"
+    },
+    {
+      "ok": true,
+      "id": "E1",
+      "message": "tableau des scores : 3 lignes (3)"
+    },
+    {
+      "ok": true,
+      "id": "E5",
+      "message": "rechargement de l'écran de fin : scores toujours affichés"
+    },
+    {
+      "ok": false,
+      "id": "H8",
+      "message": "rejouer avec les mêmes joueurs : retaper le code de son salon ramène dans le salon",
+      "detail": " Tu es déjà dans ce salon."
+    },
+    {
+      "ok": true,
+      "id": "A7",
+      "message": "lancement : la page du joueur bascule sur la partie"
+    },
+    {
+      "ok": true,
+      "id": "X5",
+      "message": "« suivant » : retour sur la partie, écran du vote affiché"
+    },
+    {
+      "ok": true,
+      "id": "N10",
+      "message": "deux onglets du même joueur : la question s'affiche dans les deux"
+    },
+    {
+      "ok": true,
+      "id": "S3",
+      "message": "question contenant du HTML : affichée en texte, rien n'est exécuté",
+      "detail": {
+        "literal": "« <img src=x onerror=\"window.__xss=1\">Est-il bleu ? »",
+        "injected": false
+      }
+    },
+    {
+      "ok": true,
+      "id": "C8",
+      "message": "rechargement avec une question en attente : la fenêtre de réponse revient"
+    },
+    {
+      "ok": true,
+      "id": "N10",
+      "message": "réponse dans un onglet : la fenêtre se ferme dans l'autre"
+    },
+    {
+      "ok": true,
+      "id": "C8",
+      "message": "réponse donnée par l'interface enregistrée (oui)",
+      "detail": "yes"
+    },
+    {
+      "ok": true,
+      "id": "C8",
+      "message": "rechargement avec une accusation en attente : la fenêtre de confirmation revient"
+    },
+    {
+      "ok": true,
+      "id": "U4",
+      "message": "erreur 500 à l'envoi : message affiché, bouton de nouveau actif",
+      "detail": {
+        "err500": "Erreur serveur simulée.",
+        "enabled": true
+      }
+    },
+    {
+      "ok": true,
+      "id": "U4",
+      "message": "coupure réseau à l'envoi : un message d'erreur s'affiche",
+      "detail": "Erreur lors de l'envoi de la question."
+    },
+    {
+      "ok": true,
+      "id": "U2",
+      "message": "serveur lent : le bouton est désactivé pendant l'envoi (pas de double envoi)"
+    },
+    {
+      "ok": true,
+      "id": "U2",
+      "message": "réponse lente puis succès : une seule question enregistrée, fenêtre fermée",
+      "detail": {
+        "done": 1
+      }
+    },
+    {
+      "ok": true,
+      "id": "X4",
+      "message": "jeton refusé (401) en pleine partie : renvoi vers la connexion"
+    },
+    {
+      "ok": true,
+      "id": "S3",
+      "message": "pseudo contenant du HTML affiché en texte dans le salon",
+      "detail": {
+        "raw": 1,
+        "tag": 0
+      }
+    },
+    {
+      "ok": true,
+      "id": "U1",
+      "message": "aucun défilement horizontal (98 mesures : 14 écrans × 7 tailles)",
+      "detail": []
+    },
+    {
+      "ok": false,
+      "id": "N8b",
+      "message": "retour pendant le chargement : plus abonné à la partie une fois la page quittée",
+      "detail": [
+        "joining"
+      ]
+    },
+    {
+      "ok": false,
+      "id": "N8",
+      "message": "« Abandonner » : la partie n'attend plus ce joueur",
+      "detail": {
+        "toujours_assis": true,
+        "vote_en_cours": true,
+        "acceptes": 2
+      }
+    },
+    {
+      "ok": true,
+      "id": "N8b",
+      "message": "retour après chargement : plus abonné à la partie une fois la page quittée",
+      "detail": [
+        "joining",
+        "leaving"
+      ]
+    },
+    {
+      "ok": false,
+      "id": "N8",
+      "message": "« Abandonner » : la partie n'attend plus ce joueur",
+      "detail": {
+        "toujours_assis": true,
+        "vote_en_cours": true,
+        "acceptes": 2
+      }
+    },
+    {
+      "ok": false,
+      "id": "JS",
+      "message": "aucune erreur JavaScript ni réponse 5xx dans les pages",
+      "detail": [
+        "N6-onglet1 HTTP 500 POST /binome/api/games/184/rounds/282/question"
+      ]
+    }
+  ],
+  "observations": [
+    {
+      "id": "H1",
+      "text": "20 s après le retour du réseau : URL /binome/rooms, statut affiché « 3 / 12 joueurs / En attente / 1 orphelin »"
+    },
+    {
+      "id": "H1",
+      "text": "après rechargement : URL /binome/rooms, bouton « Prêt » visible = true"
+    },
+    {
+      "id": "H1",
+      "text": "vote des personnages : 2/3 acceptés, partie en attente du joueur absent"
+    },
+    {
+      "id": "H4",
+      "text": "18 s après la question, toujours pas de fenêtre de réponse : true"
+    },
+    {
+      "id": "H4",
+      "text": "après « Rafraîchir » : fenêtre de réponse ouverte = true"
+    },
+    {
+      "id": "H6",
+      "text": "salon affiché : DVW2HT ; salons créés : GU6IOF, DVW2HT"
+    },
+    {
+      "id": "H8",
+      "text": "après « Retour à l'accueil » puis /rooms : salon de la partie affiché = false"
+    },
+    {
+      "id": "H8",
+      "text": "message affiché : «  Tu es déjà dans ce salon. »"
+    },
+    {
+      "id": "H8",
+      "text": "un nouveau venu rejoint l'ancien salon (hôte absent) → 200"
+    },
+    {
+      "id": "E7",
+      "text": "clés locales après la partie : chatAnonId, profile"
+    },
+    {
+      "id": "X5",
+      "text": "« précédent » depuis la partie → /binome/rooms, fenêtre affichée = true"
+    },
+    {
+      "id": "U1",
+      "text": "écrans mesurés : salon-hote, vote, mon-tour, attente, fenetre-question, fenetre-reponse, fin, accueil, hall, regles, historique, profil, idees, connexion"
+    },
+    {
+      "id": "N8",
+      "text": "retour PENDANT le chargement : page /binome/rooms, présence dans game.186 vue par l'hôte : joining"
+    },
+    {
+      "id": "N8",
+      "text": "présence du joueur vue par l'hôte : room.306 joining → room.306 leaving → game.186 joining"
+    },
+    {
+      "id": "N8",
+      "text": "après « Abandonner », créer un nouveau salon → 409 (alors que le joueur est toujours assis dans la partie 186)"
+    },
+    {
+      "id": "N8",
+      "text": "l'hôte tente d'exclure le joueur parti → 409 « Les joueurs choisissent encore leurs personnages. »"
+    },
+    {
+      "id": "N8",
+      "text": "retour APRÈS chargement : page /binome/rooms, présence dans game.187 vue par l'hôte : joining → leaving"
+    },
+    {
+      "id": "N8",
+      "text": "présence du joueur vue par l'hôte : room.307 joining → room.307 leaving → game.187 joining → game.187 leaving"
+    },
+    {
+      "id": "N8",
+      "text": "après « Abandonner », créer un nouveau salon → 201 (alors que le joueur est toujours assis dans la partie 187)"
+    },
+    {
+      "id": "N8",
+      "text": "l'hôte tente d'exclure le joueur parti → 409 « Les joueurs choisissent encore leurs personnages. »"
+    }
+  ],
+  "problems": [
+    "N6-onglet1 HTTP 500 POST /binome/api/games/184/rounds/282/question"
+  ],
+  "shots": "/private/tmp/claude-501/s/222175658532/scratchpad/qa/shots"
+}
