@@ -190,13 +190,13 @@ async fn rooms_show(State(st): State<AppState>, Path(p): Params) -> Response {
     st.read(move |c, env| rooms::show(c, env, id(&p, "room")?)).await
 }
 async fn rooms_settings(State(st): State<AppState>, Path(p): Params, input: Input) -> Response {
-    st.write(move |tx, _| rooms::settings(tx, id(&p, "room")?, &input)).await
+    st.write(move |tx, env| rooms::settings(tx, env, id(&p, "room")?, &input)).await
 }
 async fn rooms_ready(State(st): State<AppState>, Path(p): Params, input: Input) -> Response {
     st.write(move |tx, env| rooms::ready(tx, env, id(&p, "room")?, &input)).await
 }
 async fn rooms_lock(State(st): State<AppState>, Path(p): Params, input: Input) -> Response {
-    st.write(move |tx, _| rooms::lock(tx, id(&p, "room")?, &input)).await
+    st.write(move |tx, env| rooms::lock(tx, env, id(&p, "room")?, &input)).await
 }
 async fn rooms_kick(State(st): State<AppState>, Path(p): Params, input: Input) -> Response {
     st.write(move |tx, env| rooms::kick(tx, env, id(&p, "room")?, id(&p, "player")?, &input)).await

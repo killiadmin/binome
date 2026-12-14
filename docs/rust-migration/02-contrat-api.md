@@ -1305,7 +1305,7 @@ $.message                                        string
 
 ### `POST /api/rooms`
 
-Créer un salon (`409` si le pseudo est connecté ailleurs, `422` s'il contient un caractère invisible) — accès : public
+Créer un salon (`409` si le pseudo est connecté ailleurs, `422` s'il contient un caractère invisible). La même création reçue deux fois en 5 s (double envoi) renvoie le salon déjà créé, où le joueur est encore seul — accès : public
 
 Statuts observés : `201`, `403`, `409`, `422`
 
@@ -1410,7 +1410,7 @@ $.room.reveal_to_eliminated                      bool
 
 ### `PATCH /api/rooms/:room/settings`
 
-Mode de jeu + options éliminés — accès : hôte
+Mode de jeu + options éliminés — accès : hôte (ou délégué : hôte hors ligne depuis 30 s, premier membre connecté)
 
 Statuts observés : `200`, `403`, `422`
 
@@ -1450,7 +1450,7 @@ $.players[].pseudo                               string
 
 ### `POST /api/rooms/:room/start`
 
-Lancer la partie — accès : hôte
+Lancer la partie (`409` si un membre est hors ligne) — accès : hôte (ou délégué)
 
 Statuts observés : `201`, `403`, `409`, `422`
 
@@ -1478,7 +1478,7 @@ $.message                                        string
 
 ### `PATCH /api/rooms/:room/lock`
 
-`{ player_id, is_locked }` : verrouiller / déverrouiller l'entrée (`POST /rooms/join` → `403`) ; `room.lock.updated` — accès : hôte
+`{ player_id, is_locked }` : verrouiller / déverrouiller l'entrée (`POST /rooms/join` → `403`) ; `room.lock.updated` — accès : hôte (ou délégué)
 
 Statuts observés : `200`, `401`, `403`, `404`, `422`
 
@@ -1492,7 +1492,7 @@ $.message                                        string
 
 ### `POST /api/rooms/:room/players/:player/kick`
 
-Exclure un joueur du salon (`409` s'il joue la partie en cours) : `player.kicked`, `room.kicked` à l'exclu, désabonné du salon et de la partie — accès : hôte
+Exclure un joueur du salon (`409` s'il joue la partie en cours) : `player.kicked`, `room.kicked` à l'exclu, désabonné du salon et de la partie. Le délégué ne retire qu'un membre hors ligne depuis 30 s, l'hôte compris (il devient hôte : `new_host_id`) — accès : hôte (ou délégué)
 
 Statuts observés : `200`, `403`, `404`, `409`
 
@@ -1735,7 +1735,7 @@ $.message                                        string
 
 ### `POST /api/games/:game/skip-turn`
 
-Passer le tour d'un joueur déconnecté ; `expected_reason` / `expected_player_id` / `expected_action_id` facultatifs (blocage vu) : `409` si la partie attend autre chose — accès : hôte
+Passer le tour d'un joueur déconnecté ; `expected_reason` / `expected_player_id` / `expected_action_id` facultatifs (blocage vu) : `409` si la partie attend autre chose — accès : hôte (ou délégué : hôte hors ligne depuis 30 s, premier joueur connecté dans l'ordre de passage)
 
 Statuts observés : `200`, `409`
 
@@ -1749,7 +1749,7 @@ $.reason                                         string
 
 ### `POST /api/games/:game/players/:player/exclude`
 
-Exclure un joueur déconnecté (+ son binôme) — accès : hôte
+Exclure un joueur (+ son binôme) : déconnecté, ou connecté mais attendu depuis 3 min ; aussi pendant le vote des personnages (déconnecté). `player` = soi : quitter la partie (« Abandonner ») — accès : hôte (ou délégué), ou le joueur lui-même
 
 Statuts observés : `200`, `409`
 

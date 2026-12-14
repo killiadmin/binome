@@ -117,11 +117,47 @@ const selectedCosmosFeasible = computed(
     () => !!selectedCosmos.value && selectedCosmos.value.playable_universe_count >= pairsNeeded.value
 )
 
+// ─── HÔTE ABSENT : DÉLÉGUÉ (QA-09) ─────────────────────────────────────────────
+// Hôte hors ligne depuis HOST_GRACE_SECONDS : le premier membre connecté (ordre
+// d'arrivée = ordre de la liste) règle la partie, verrouille, retire les absents
+// et lance à sa place. Même règle que le serveur (rooms::assert_leader).
+const HOST_GRACE_SECONDS = 30
+const now = ref(Date.now())
+let clock = null
+
+// Secondes depuis le départ d'un membre (0 s'il est là ou si on ne sait pas)
+function awaySeconds(player) {
+  if (player?.online !== false || !player.offlineAt) return 0
+  return Math.max(0, Math.floor((now.value - player.offlineAt) / 1000))
+}
+
+const delegateId = computed(() => {
+  if (gameStatus.value !== 'waiting' || hostId.value === null) return null
+  const host = players.value.find(p => p.id === hostId.value)
+  if (host && awaySeconds(host) < HOST_GRACE_SECONDS) return null
+  return players.value.find(p => p.id !== hostId.value && p.online !== false)?.id ?? null
+})
+const isDelegate = computed(() => delegateId.value !== null && delegateId.value === playerId.value)
+// Moi : je mène le salon (hôte, ou délégué de l'hôte absent)
+const canLead = computed(() => isHost.value || isDelegate.value)
+const hostPseudo = computed(() => players.value.find(p => p.id === hostId.value)?.pseudo ?? "l'hôte")
+const delegatePseudo = computed(() => players.value.find(p => p.id === delegateId.value)?.pseudo ?? null)
+
+// L'hôte retire qui il veut ; le délégué, seulement un absent depuis 30 s (l'hôte compris)
+function canKick(player) {
+  if (player.id === playerId.value) return false
+  if (isHost.value) return true
+  return isDelegate.value && awaySeconds(player) >= HOST_GRACE_SECONDS
+}
+
 const startBlockedReason = computed(() => {
   if (missingPlayers.value > 0) {
     const n = missingPlayers.value
     return `Il faut au moins ${MIN_PLAYERS} joueurs pour démarrer (encore ${n} joueur${n > 1 ? 's' : ''}).`
   }
+  // Un absent au lancement bloquerait le vote des personnages (QA-02)
+  const away = players.value.find(p => p.online === false)
+  if (away) return `${away.pseudo} est hors ligne : attends son retour, ou retire-le du salon.`
   if (gameMode.value !== 'cosmos') return null
   if (!cosmosId.value) return 'Choisis un cosmos pour démarrer.'
   if (!selectedCosmosFeasible.value) {
@@ -146,7 +182,7 @@ function cosmosFeasible(c) {
 }
 
 function chooseCosmos(c) {
-  if (!isHost.value || !cosmosFeasible(c)) return
+  if (!canLead.value || !cosmosFeasible(c)) return
   cosmosId.value = c.id
   showUniverses.value = false
   handleUpdateSettings()
@@ -169,7 +205,7 @@ watch([gameMode, enabledModes], () => {
 })
 
 async function handleUpdateSettings() {
-  if (!isHost.value || !roomId.value) return
+  if (!canLead.value || !roomId.value) return
   // En mode cosmos, on n'enregistre qu'une fois le cosmos choisi (évite un 422 inutile).
   if (gameMode.value === 'cosmos' && !cosmosId.value) return
   savingSettings.value = true
@@ -361,7 +397,28 @@ function openJoin() {
   showJoinModal.value = true
 }
 
-function handleAbandonGame() {
+// « Abandonner » : le joueur quitte réellement la partie (exclusion volontaire,
+// QA-08), après confirmation ; la partie ne l'attend plus.
+const confirmingAbandon = ref(false)
+const abandoning = ref(false)
+const abandonError = ref(null)
+
+async function handleAbandonGame() {
+  if (abandoning.value) return
+  abandoning.value = true
+  abandonError.value = null
+  try {
+    await gameService.excludePlayer(pendingGameId.value, playerId.value, playerId.value)
+  } catch (e) {
+    // 409 / 404 : partie finie ou supprimée, ou déjà éliminé : elle ne l'attend plus
+    if (![404, 409].includes(e.response?.status)) {
+      abandonError.value = e.response?.data?.message || "Impossible de quitter la partie. Réessaie."
+      abandoning.value = false
+      return
+    }
+  }
+  abandoning.value = false
+  confirmingAbandon.value = false
   clearSession()
   showRejoinModal.value = false
   pendingGameId.value   = null
@@ -378,10 +435,11 @@ function initLobby(id) {
   joinRoom(id, {
     onHere: (members) => {
       refreshRoom(id)
-      players.value = players.value.map(p => ({
-        ...p,
-        online: members.some(m => m.id === p.id),
-      }))
+      const stamp = Date.now()
+      players.value = players.value.map(p => {
+        const online = members.some(m => m.id === p.id)
+        return {...p, online, offlineAt: online ? null : (p.offlineAt ?? stamp)}
+      })
       members.forEach(member => {
         const exists = players.value.find(p => p.id === member.id)
         if (!exists) {
@@ -402,6 +460,7 @@ function initLobby(id) {
           player._offlineTimeout = null
         }
         player.online = true
+        player.offlineAt = null
       } else {
         players.value.push({
           id: member.id,
@@ -417,7 +476,10 @@ function initLobby(id) {
         // Relu par id : la liste a pu être remplacée entre-temps (« prêt »…)
         player._offlineTimeout = setTimeout(() => {
           const current = players.value.find(p => p.id === member.id)
-          if (current) current.online = false
+          if (current) {
+            current.online = false
+            current.offlineAt = Date.now() - 2000
+          }
         }, 2000)
       }
     },
@@ -447,6 +509,12 @@ function initLobby(id) {
       }
       keepOnline(data.players)
       if (kickTarget.value?.id === data.player.id) kickTarget.value = null
+      // Le délégué a retiré l'hôte absent : le titre lui revient
+      if (data.new_host_id) {
+        hostId.value = data.new_host_id
+        isHost.value = data.new_host_id === playerId.value
+        saveSession()
+      }
     },
     onRoomLockUpdated: (data) => {
       isLocked.value = !!data.is_locked
@@ -603,7 +671,7 @@ const showLeaveModal = ref(false)
 const togglingLock = ref(false)
 
 async function setLocked(locked) {
-  if (!isHost.value || togglingLock.value) return
+  if (!canLead.value || togglingLock.value) return
   togglingLock.value = true
   error.value = null
   try {
@@ -626,7 +694,10 @@ const showKickModal = computed({
 
 // La liste renvoyée par le serveur n'a pas la présence : on la garde
 function keepOnline(list) {
-  players.value = list.map(p => ({...p, online: players.value.find(o => o.id === p.id)?.online}))
+  players.value = list.map(p => {
+    const known = players.value.find(o => o.id === p.id)
+    return {...p, online: known?.online, offlineAt: known?.offlineAt ?? null}
+  })
 }
 
 async function handleKick(alsoLock = false) {
@@ -703,6 +774,7 @@ const isCurrentPlayerReady = computed(() => {
 // ─── LIFECYCLE ────────────────────────────────────────────────────────────────
 
 onMounted(async () => {
+  clock = setInterval(() => { now.value = Date.now() }, 1000)
   if (route.query.kicked) {
     error.value = "L'hôte t'a exclu du salon."
     router.replace({query: {}})
@@ -715,6 +787,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   disposed = true
+  clearInterval(clock)
   if (roomId.value) {
     const {leaveRoom} = useReverb(playerId.value)
     leaveRoom(roomId.value)
@@ -792,7 +865,7 @@ const getGameStatusClass = (s) => s === 'in_progress' ? 'text-danger' : 'text-su
                 {{ showQr ? 'Masquer le QR code' : 'QR code pour rejoindre' }}
               </button>
               <button
-                  v-if="isHost"
+                  v-if="canLead"
                   type="button"
                   class="qr-toggle lock-toggle"
                   :class="{ 'is-locked': isLocked }"
@@ -877,24 +950,33 @@ const getGameStatusClass = (s) => s === 'in_progress' ? 'text-danger' : 'text-su
                   </div>
                   <div class="player-token__name">{{ player.pseudo }}</div>
                   <button
-                      v-if="isHost && player.id !== playerId"
+                      v-if="canKick(player)"
                       type="button"
                       class="player-token__kick"
-                      :aria-label="`Exclure ${player.pseudo} du salon`"
-                      :title="`Exclure ${player.pseudo} du salon`"
+                      :aria-label="`${isHost ? 'Exclure' : 'Retirer'} ${player.pseudo} du salon`"
+                      :title="`${isHost ? 'Exclure' : 'Retirer'} ${player.pseudo} du salon`"
                       @click.stop="kickTarget = player"
                   >
-                    <i class="fa-solid fa-user-xmark"></i> Exclure
+                    <i class="fa-solid fa-user-xmark"></i> {{ isHost ? 'Exclure' : 'Retirer' }}
                   </button>
                 </div>
               </div>
+              <p v-if="isDelegate" class="roster__hint delegate-hint" role="status">
+                <i class="fa-solid fa-crown"></i>
+                L'hôte ({{ hostPseudo }}) est hors ligne : tu peux régler la partie, verrouiller le salon,
+                retirer les absents et lancer à sa place.
+              </p>
+              <p v-else-if="delegatePseudo && !isHost" class="roster__hint delegate-hint" role="status">
+                <i class="fa-solid fa-crown"></i>
+                L'hôte ({{ hostPseudo }}) est hors ligne : {{ delegatePseudo }} mène le salon à sa place.
+              </p>
             </div>
 
             <!-- Mode de jeu -->
             <div v-if="gameStatus === 'waiting'" class="game-mode-panel">
               <h5 class="roster__title">Mode de jeu</h5>
 
-              <template v-if="isHost">
+              <template v-if="canLead">
                 <div v-if="enabledModes.length > 1" class="mode-toggle">
                   <button
                       type="button"
@@ -963,7 +1045,7 @@ const getGameStatusClass = (s) => s === 'in_progress' ? 'text-danger' : 'text-su
 
               <!-- Joueurs éliminés : de quoi les occuper jusqu'à la fin -->
               <h5 class="roster__title eliminated-options__title">Joueurs éliminés</h5>
-              <div v-if="isHost" class="mode-toggle eliminated-options">
+              <div v-if="canLead" class="mode-toggle eliminated-options">
                 <button
                     type="button"
                     class="mode-toggle__btn"
@@ -1023,7 +1105,7 @@ const getGameStatusClass = (s) => s === 'in_progress' ? 'text-danger' : 'text-su
             <BModal v-model="showUniverses" title="Fiches des univers" no-footer class="arcade-modal">
               <template v-if="universeDetail">
                 <UniverseSheet :cosmos="universeDetail" heading-tag="h6" />
-                <p v-if="isHost && !cosmosFeasible(universeDetail)" class="universe-modal__note">
+                <p v-if="canLead && !cosmosFeasible(universeDetail)" class="universe-modal__note">
                   {{ universeDetail.playable_universe_count }} binôme(s) possible(s), il en faut {{ pairsNeeded }}
                   pour {{ players.length }} joueur{{ players.length > 1 ? 's' : '' }}.
                 </p>
@@ -1032,7 +1114,7 @@ const getGameStatusClass = (s) => s === 'in_progress' ? 'text-danger' : 'text-su
                     <i class="fa-solid fa-arrow-left"></i> Toutes les fiches
                   </button>
                   <button
-                      v-if="isHost && universeDetail.id !== cosmosId"
+                      v-if="canLead && universeDetail.id !== cosmosId"
                       type="button"
                       class="cabinet-btn cabinet-btn--sm"
                       :disabled="!cosmosFeasible(universeDetail)"
@@ -1058,18 +1140,23 @@ const getGameStatusClass = (s) => s === 'in_progress' ? 'text-danger' : 'text-su
               </div>
             </BModal>
 
-            <BModal v-model="showKickModal" title="Exclure un joueur" no-footer class="arcade-modal">
-              <p class="text-center">Exclure <strong>{{ kickTarget?.pseudo }}</strong> du salon ?</p>
+            <BModal v-model="showKickModal" :title="isHost ? 'Exclure un joueur' : 'Retirer un absent'" no-footer class="arcade-modal">
+              <p class="text-center">
+                {{ isHost ? 'Exclure' : 'Retirer' }} <strong>{{ kickTarget?.pseudo }}</strong> du salon ?
+              </p>
+              <p v-if="!isHost && kickTarget?.id === hostId" class="text-center small">
+                C'est l'hôte : tu deviendras l'hôte du salon.
+              </p>
               <p class="text-center text-muted small">
                 <template v-if="isLocked">Le salon est verrouillé : il ne pourra pas revenir.</template>
                 <template v-else>Il pourra revenir avec le code, sauf si tu verrouilles le salon.</template>
               </p>
               <div class="text-center mt-3 btn-modal kick-modal__actions">
                 <button type="button" class="cabinet-btn cabinet-btn--danger cabinet-btn--sm" :disabled="kicking" @click="handleKick(false)">
-                  <i class="fa-solid fa-user-xmark"></i> Exclure
+                  <i class="fa-solid fa-user-xmark"></i> {{ isHost ? 'Exclure' : 'Retirer' }}
                 </button>
                 <button v-if="!isLocked" type="button" class="cabinet-btn cabinet-btn--danger cabinet-btn--sm" :disabled="kicking" @click="handleKick(true)">
-                  <i class="fa-solid fa-lock"></i> Exclure et verrouiller
+                  <i class="fa-solid fa-lock"></i> {{ isHost ? 'Exclure' : 'Retirer' }} et verrouiller
                 </button>
                 <button type="button" class="cabinet-btn cabinet-btn--ghost cabinet-btn--sm" @click="kickTarget = null">
                   Annuler
@@ -1080,7 +1167,7 @@ const getGameStatusClass = (s) => s === 'in_progress' ? 'text-danger' : 'text-su
             <!-- Bouton démarrer (hôte uniquement) -->
             <div class="text-center">
               <button
-                  v-if="isHost && gameStatus === 'waiting' && !startingGame"
+                  v-if="canLead && gameStatus === 'waiting' && !startingGame"
                   type="button"
                   class="play-btn"
                   :disabled="!!startBlockedReason"
@@ -1089,12 +1176,12 @@ const getGameStatusClass = (s) => s === 'in_progress' ? 'text-danger' : 'text-su
                 <i class="fa-solid fa-play"></i> Démarrer la partie
               </button>
 
-              <p v-if="isHost && gameStatus === 'waiting' && startBlockedReason" class="start-blocked">
+              <p v-if="canLead && gameStatus === 'waiting' && startBlockedReason" class="start-blocked">
                 <i class="fa-solid fa-circle-info"></i> {{ startBlockedReason }}
               </p>
 
               <BAlert
-                  v-if="!isHost && gameStarting"
+                  v-if="!canLead && gameStarting"
                   :model-value="true"
                   variant="warning"
                   class="text-center mb-0"
@@ -1195,14 +1282,30 @@ const getGameStatusClass = (s) => s === 'in_progress' ? 'text-danger' : 'text-su
           <p class="text-muted small mb-4">
             Code : <strong>{{ pendingGameCode }}</strong>
           </p>
-          <div class="d-flex justify-content-center gap-3">
+          <div v-if="!confirmingAbandon" class="d-flex justify-content-center gap-3">
             <button type="button" class="play-btn play-btn--sm" @click="handleRejoinGame">
               <i class="fa-solid fa-play me-2"></i> Reprendre la partie
             </button>
-            <button type="button" class="cabinet-btn cabinet-btn--danger cabinet-btn--sm" @click="handleAbandonGame">
+            <button type="button" class="cabinet-btn cabinet-btn--danger cabinet-btn--sm" @click="confirmingAbandon = true">
               <i class="fa-solid fa-trash me-2"></i> Abandonner
             </button>
           </div>
+          <template v-else>
+            <p class="abandon-warning">
+              Quitter définitivement la partie ? Ton binôme est éliminé avec toi et tu marques 0 point ;
+              les autres continuent sans vous.
+            </p>
+            <p v-if="abandonError" class="abandon-error" role="alert">{{ abandonError }}</p>
+            <div class="d-flex justify-content-center gap-3 flex-wrap">
+              <button type="button" class="cabinet-btn cabinet-btn--danger cabinet-btn--sm" :disabled="abandoning" @click="handleAbandonGame">
+                <BSpinner v-if="abandoning" small class="me-2" />
+                <i v-else class="fa-solid fa-door-open me-2"></i> Quitter la partie
+              </button>
+              <button type="button" class="cabinet-btn cabinet-btn--ghost cabinet-btn--sm" :disabled="abandoning" @click="confirmingAbandon = false">
+                Retour
+              </button>
+            </div>
+          </template>
         </div>
       </BModal>
     </BContainer>
@@ -1559,5 +1662,24 @@ const getGameStatusClass = (s) => s === 'in_progress' ? 'text-danger' : 'text-su
   font-size: 0.85rem;
   color: #c62828;
   text-align: center;
+}
+
+/* Hôte absent : un membre mène le salon à sa place */
+.delegate-hint {
+  margin-top: 0.6rem;
+  overflow-wrap: anywhere;
+}
+
+/* « Abandonner » : confirmation avant de quitter la partie */
+.abandon-warning {
+  margin: 0 0 1rem;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.abandon-error {
+  margin: 0 0 0.75rem;
+  font-size: 0.85rem;
+  color: #c62828;
 }
 </style>

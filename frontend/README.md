@@ -353,6 +353,19 @@ La présence n'est jamais prise dans les listes du serveur : `keepOnline()` gard
 « Prêt » envoie l'état voulu (`roomService.ready(roomId, playerId, ready)`) et applique la liste
 de la réponse (`keepOnline`) sans attendre `player.ready`.
 
+**Hôte absent du salon** (audit QA-09) : un `now` rafraîchi chaque seconde et `offlineAt` par
+joueur (posé au `leaving`, effacé au `here` / `joining`) donnent `awaySeconds`. Hôte absent depuis
+30 s, sans partie en cours : le premier membre connecté par ordre d'arrivée devient `delegateId`.
+`canLead` (hôte ou délégué) remplace `isHost` pour le lancement, les réglages, l'univers et le
+verrou. Le délégué ne peut « Retirer » qu'un membre absent depuis 30 s (`canKick`), l'hôte compris :
+`player.kicked` porte alors `new_host_id` et la session est réenregistrée. `startBlockedReason`
+signale aussi un membre hors ligne (le serveur refuse le lancement, 409).
+
+**Abandonner** (audit QA-08) : la fenêtre « Partie en cours » demande confirmation
+(`confirmingAbandon`), puis `gameService.excludePlayer(gameId, playerId, playerId)` : le joueur
+s'exclut lui-même, son binôme est éliminé avec lui. 404 / 409 (partie finie ou déjà exclu) valent
+abandon fait ; une autre erreur s'affiche (`abandonError`) et la session est gardée.
+
 **Page quittée pendant le chargement** (audit QA-07) : `restoreSession()` et le `onMounted` de
 `RoundPage` sont asynchrones. Un drapeau `disposed` (posé par `onUnmounted`) est relu après chaque
 `await` : une page déjà quittée ne s'abonne plus (sinon l'abonnement survivait à la page et le
@@ -430,6 +443,7 @@ Page principale du lobby. Gère :
 | `player.ready` | `keepOnline(data.players)` |
 | `room.settings.updated` | `gameMode` / `cosmosId` mis à jour chez tous les joueurs |
 | `player.left` | `keepOnline(data.players)` + update `hostId` si transfert |
+| `player.kicked` | retrait du joueur ; `new_host_id` (délégué qui a retiré l'hôte absent) → `hostId` |
 | `game.started` | `enterGame()` : redirect vers `RoundPage` avec `gameId` (payload : `players[]` à plat + `has_orphan`, jamais les binômes) |
 
 #### Photo de profil
@@ -545,12 +559,23 @@ Page de jeu principale. Gère :
   `offlineSince` (badge « hors ligne »). Un `leaving` n'est pris en compte qu'après 3 s
   (`LEAVE_GRACE_MS`) : un rechargement de page produit un leaving immédiatement suivi d'un joining.
 - **Partie en pause** : `blocker` (miroir de `ActionService::findBlocker`) + `afkBlocker` →
-  bannière « Partie en pause » quand le joueur attendu est hors ligne. **Seul l'hôte**
-  (`host_id` de `GET /games/{game}`) voit les boutons, actifs après `AFK_GRACE_SECONDS` (30 s) :
-  « Passer son tour » (absent quand le joueur doit répondre à une question — une réponse est
-  obligatoire) et « Exclure » (modale de confirmation). Les autres voient « en attente de son
-  retour ou de la décision de l'hôte », ou « la partie attend son retour » si c'est l'hôte qui
-  est parti. Le serveur revérifie la présence dans sa propre table de présence.
+  bannière « Partie en pause » quand le joueur attendu est hors ligne. **Seul celui qui décide**
+  (`isDecider` : l'hôte, `host_id` de `GET /games/{game}`, ou son délégué) voit les boutons,
+  actifs après `AFK_GRACE_SECONDS` (30 s) : « Passer son tour » (absent quand le joueur doit
+  répondre à une question — une réponse est obligatoire) et « Exclure » (modale de confirmation).
+  Les autres voient « en attente de son retour ou de la décision de l'hôte » (`decisionHint`).
+  Le serveur revérifie la présence dans sa propre table de présence (`Hub::offline_for`).
+- **Hôte absent** (audit QA-04) : hors ligne depuis `HOST_GRACE_SECONDS` (30 s,
+  `offlineSeconds`), le premier joueur connecté et non exclu de `players[]` (ordre de passage)
+  devient `delegateId` et décide à sa place. Il rend la main dès que l'hôte revient.
+- **Joueur connecté inactif** (audit QA-10) : `idleBlocker`, bannière « Partie au ralenti » quand
+  l'action attendue (tour, réponse, confirmation) dure depuis `INACTIVE_SECONDS` (3 min,
+  `created_at` de l'action en attente, sinon l'instant où la page a vu ce blocage :
+  `blockerSeen`) ; « Exclure » pour celui qui décide. Le serveur mesure lui-même le délai.
+- **Vote avec un absent** (audit QA-02) : `votingPlayers` (joueurs non éliminés) sert de
+  dénominateur aux compteurs du vote ; `voteAbsentees` liste les votants hors ligne, avec
+  « Exclure » au bout de 30 s (`voteWaitLeft`). Le vote se conclut sans l'exclu ; un exclu (ou
+  son binôme) ne vote plus et voit un message dédié.
   « Passer » envoie le blocage affiché (`blocker` : `reason`, `playerId`, `actionId` →
   `expected_*`) : si la partie attend autre chose entre-temps (l'accusé vient de confirmer), le
   serveur refuse (`409`) et la page se resynchronise, au lieu de sauter le tour suivant (QA-05).

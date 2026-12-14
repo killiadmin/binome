@@ -4,7 +4,7 @@ use rand::RngExt;
 use rusqlite::Transaction;
 use serde_json::{json, Value};
 
-use crate::clock::now_db;
+use crate::clock::{self, now_db};
 use crate::db::Q;
 use crate::error::{AppError, AppResult};
 use crate::http::input::{Input, V};
@@ -37,6 +37,34 @@ pub(crate) fn evictions(room_id: i64, game_id: Option<i64>, player_id: i64) -> V
 }
 
 /// Joueur par pseudo (comparaison insensible casse / accents), créé au besoin.
+/// L'hôte du salon, ou à sa place le délégué (audit QA-09) : quand aucune partie
+/// n'est en cours et que l'hôte est absent du salon depuis HOST_GRACE_SECONDS, le
+/// premier membre connecté dans l'ordre d'arrivée. Renvoie `true` pour le délégué.
+/// Sinon 403 `not_host`.
+pub(crate) fn assert_leader(c: &impl Q, env: &Env, room: &Room, actor: i64, not_host: &str) -> AppResult<bool> {
+    if room.created_by == actor {
+        return Ok(false);
+    }
+    if current_game_id(c, room.id)?.is_none() {
+        let members: Vec<i64> = room_players(c, room.id)?.into_iter().map(|p| p.0).collect();
+        if host_delegate(env, &room_channel(room.id), Some(room.created_by), &members) == Some(actor) {
+            return Ok(true);
+        }
+    }
+    Err(AppError::forbidden(not_host))
+}
+
+/// Délai d'absence d'un membre avant que le délégué puisse le retirer du salon.
+fn away_long_enough(env: &Env, room_id: i64, player_id: i64) -> bool {
+    env.hub
+        .offline_for(&room_channel(room_id), player_id)
+        .is_some_and(|d| d >= std::time::Duration::from_secs(HOST_GRACE_SECONDS))
+}
+
+/// Double envoi de « Créer » (audit QA-11, A6/H6) : délai pendant lequel une
+/// création identique du même joueur renvoie le salon qu'il vient de créer.
+const DUPLICATE_ROOM_SECONDS: i64 = 5;
+
 fn first_or_create_player(tx: &Transaction, pseudo: &str) -> AppResult<Player> {
     if let Some(p) = tx.opt("SELECT id, pseudo FROM players WHERE pseudo = ?1", [pseudo], |r| Ok(Player { id: r.get(0)?, pseudo: r.get(1)? }))? {
         return Ok(p);
@@ -113,10 +141,33 @@ pub fn store(tx: &Transaction, env: &Env, input: &Input, token: Option<&str>) ->
     profile::guard_pseudo(tx, env, &pseudo, token)?;
     pseudo_in_use(tx, env, &pseudo)?;
     let player = first_or_create_player(tx, &pseudo)?;
-    let code = generate_code(tx)?;
-    let now = now_db();
     let is_private = is_private.unwrap_or(false);
     let max = max.unwrap_or(MAX_PLAYERS);
+
+    // Même demande reçue deux fois (double envoi) : le salon qu'il vient de créer,
+    // où il est encore seul et sans partie, plutôt qu'un second salon. La règle
+    // « membre de plusieurs salons » ne change pas au-delà de ce délai.
+    let recent: Option<(i64, String)> = tx.opt(
+        "SELECT r.id, r.code FROM rooms r
+         WHERE r.created_by = ?1 AND r.created_at >= ?2 AND r.is_private = ?3 AND r.max_players = ?4
+           AND (SELECT COUNT(*) FROM room_player rp WHERE rp.room_id = r.id) = 1
+           AND EXISTS (SELECT 1 FROM room_player rp WHERE rp.room_id = r.id AND rp.player_id = ?1)
+           AND NOT EXISTS (SELECT 1 FROM games g WHERE g.room_id = r.id)
+         ORDER BY r.id DESC LIMIT 1",
+        (player.id, clock::in_seconds_db(-DUPLICATE_ROOM_SECONDS), is_private, max),
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    if let Some((room_id, code)) = recent {
+        let body = json!({
+            "message": "Salon créé avec succès.",
+            "room": { "id": room_id, "code": code, "is_private": is_private, "max_players": max },
+            "player": player_json(tx, env, &player)?,
+        });
+        return Ok(Out::created(with_profile(tx, env, body, player.id)?));
+    }
+
+    let code = generate_code(tx)?;
+    let now = now_db();
     let room_id = tx.insert(
         "INSERT INTO rooms (code, is_private, max_players, game_mode, created_by, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
         (&code, is_private, max, crate::services::controls::default_mode(tx)?, player.id, &now),
@@ -277,7 +328,7 @@ pub fn ready(tx: &Transaction, env: &Env, room_id: i64, input: &Input) -> AppRes
 }
 
 /// PATCH /rooms/{room}/settings — hôte
-pub fn settings(tx: &Transaction, room_id: i64, input: &Input) -> AppResult<Out> {
+pub fn settings(tx: &Transaction, env: &Env, room_id: i64, input: &Input) -> AppResult<Out> {
     let room = room_or_404(tx, room_id)?;
     let mut v = V::new(input);
     let pid = v.player(tx, "player_id")?;
@@ -295,9 +346,7 @@ pub fn settings(tx: &Transaction, room_id: i64, input: &Input) -> AppResult<Out>
     v.finish()?;
     let (pid, mode) = (pid.expect("validé"), mode.expect("validé"));
 
-    if room.created_by != pid {
-        return Err(AppError::forbidden("Seul le créateur du salon peut configurer la partie."));
-    }
+    assert_leader(tx, env, &room, pid, "Seul le créateur du salon peut configurer la partie.")?;
     let cosmos_id = if mode == "cosmos" { cosmos_id } else { None };
     crate::services::controls::check_settings_choice(tx, &room, &mode, cosmos_id)?;
     let reveal = reveal.unwrap_or(room.reveal_to_eliminated);
@@ -318,18 +367,16 @@ pub fn settings(tx: &Transaction, room_id: i64, input: &Input) -> AppResult<Out>
     Ok(Out::ok(response).event(Event::on(room_channel(room.id), "room.settings.updated", body)))
 }
 
-/// PATCH /rooms/{room}/lock — hôte : verrouille / déverrouille l'entrée du salon.
-/// Verrouillé, `POST /rooms/join` est refusé (403) ; les membres restent.
-pub fn lock(tx: &Transaction, room_id: i64, input: &Input) -> AppResult<Out> {
+/// PATCH /rooms/{room}/lock — hôte (ou son délégué) : verrouille / déverrouille
+/// l'entrée du salon. Verrouillé, `POST /rooms/join` est refusé (403) ; les membres restent.
+pub fn lock(tx: &Transaction, env: &Env, room_id: i64, input: &Input) -> AppResult<Out> {
     let room = room_or_404(tx, room_id)?;
     let mut v = V::new(input);
     let pid = v.player(tx, "player_id")?;
     let locked = v.req_bool("is_locked");
     v.finish()?;
     let (pid, locked) = (pid.expect("validé"), locked.expect("validé"));
-    if room.created_by != pid {
-        return Err(AppError::forbidden("Seul l'hôte peut verrouiller le salon."));
-    }
+    assert_leader(tx, env, &room, pid, "Seul l'hôte peut verrouiller le salon.")?;
     if locked != room.is_locked {
         tx.run("UPDATE rooms SET is_locked = ?1, updated_at = ?2 WHERE id = ?3", (locked, now_db(), room.id))?;
     }
@@ -344,6 +391,10 @@ pub fn lock(tx: &Transaction, room_id: i64, input: &Input) -> AppResult<Out> {
 /// Il peut revenir avec le code, sauf si l'hôte verrouille le salon. Un joueur
 /// qui a une place dans la partie en cours s'exclut depuis la partie
 /// (`play::exclude`), pas d'ici.
+///
+/// Délégué (hôte absent, audit QA-09) : seulement un membre absent depuis
+/// HOST_GRACE_SECONDS, l'hôte compris ; retirer l'hôte donne le titre au délégué
+/// (`new_host_id` dans `player.kicked`), comme quand l'hôte quitte le salon.
 pub fn kick(tx: &Transaction, env: &Env, room_id: i64, target_id: i64, input: &Input) -> AppResult<Out> {
     let room = room_or_404(tx, room_id)?;
     let target = player_or_404(tx, target_id)?;
@@ -351,8 +402,12 @@ pub fn kick(tx: &Transaction, env: &Env, room_id: i64, target_id: i64, input: &I
     let pid = v.player(tx, "player_id")?;
     v.finish()?;
     let host = player_or_404(tx, pid.expect("validé"))?;
-    if room.created_by != host.id {
-        return Err(AppError::forbidden("Seul l'hôte peut exclure un joueur du salon."));
+    let delegate = assert_leader(tx, env, &room, host.id, "Seul l'hôte peut exclure un joueur du salon.")?;
+    if delegate && !away_long_enough(env, room.id, target.id) {
+        return Err(AppError::forbidden(format!(
+            "{} est connecté : seul l'hôte peut le retirer du salon.",
+            target.pseudo
+        )));
     }
     if target.id == host.id {
         return Err(AppError::rule("Tu ne peux pas t'exclure toi-même."));
@@ -369,10 +424,15 @@ pub fn kick(tx: &Transaction, env: &Env, room_id: i64, target_id: i64, input: &I
             )));
         }
     }
-    // L'hôte reste : le salon ne se vide pas et ne change pas d'hôte.
+    // Celui qui retire reste : le salon ne se vide pas. L'hôte ne change que si le
+    // délégué retire l'hôte absent : le titre lui revient.
     tx.run("DELETE FROM room_player WHERE room_id = ?1 AND player_id = ?2", [room.id, target.id])?;
+    let new_host = (target.id == room.created_by).then_some(host.id);
+    if let Some(id) = new_host {
+        tx.run("UPDATE rooms SET created_by = ?1, updated_at = ?2 WHERE id = ?3", (id, now_db(), room.id))?;
+    }
     let players = players_payload(tx, env, room.id)?;
-    let data = json!({ "player": brief(&target), "kicked_by": brief(&host), "players": players });
+    let data = json!({ "player": brief(&target), "kicked_by": brief(&host), "players": players, "new_host_id": new_host });
 
     // Le salon l'apprend (l'exclu y est encore abonné à cet instant) ; son canal
     // privé prévient aussi la page de partie s'il regardait en spectateur.
@@ -550,6 +610,106 @@ mod tests {
             assert_eq!(code, StatusCode::UNPROCESSABLE_ENTITY);
             assert!(msg.contains("invisible"), "{msg}");
             assert_eq!(store(&tx, &env, &input(Caller::Anonymous, json!({ "pseudo": "👩\u{200D}💻 Zoé" })), None)?.status, StatusCode::CREATED);
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ─── Lot 5 : salon sans hôte (QA-09), lancement (QA-02), double création ───
+
+    use std::time::Duration;
+
+    fn online(env: &Env, ids: &[i64]) -> Vec<tokio::sync::mpsc::UnboundedReceiver<crate::realtime::hub::Outgoing>> {
+        ids.iter()
+            .map(|&id| {
+                let (out, rx) = tokio::sync::mpsc::unbounded_channel();
+                let conn = env.hub.register(Some(id), out);
+                env.hub.subscribe(conn, "room.7", Some(Member { id, pseudo: format!("p{id}") }));
+                rx
+            })
+            .collect()
+    }
+
+    /// QA-09 : l'hôte absent depuis 30 s, le premier membre connecté (ordre
+    /// d'arrivée) règle le verrou et retire les absents ; retirer l'hôte lui
+    /// donne le titre. Il ne retire pas un membre connecté.
+    #[test]
+    fn the_delegate_leads_a_lobby_whose_host_is_away() {
+        let (dir, db, env) = lobby("delegue");
+        db.with_writer(|c| {
+            c.execute_batch("INSERT INTO players (id, pseudo) VALUES (3, 'Cid'); INSERT INTO room_player (room_id, player_id) VALUES (7, 3);")?;
+            Ok(())
+        })
+        .unwrap();
+        let _rx = online(&env, &[2, 3]);
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            let by = |who: i64, body: Value| input(Caller::Player(who), body);
+            let unlock = |who: i64| lock(&tx, &env, 7, &by(who, json!({ "player_id": who, "is_locked": false })));
+            assert_eq!(status(unlock(2)).0, StatusCode::FORBIDDEN, "l'hôte vient de partir");
+            env.hub.age(Duration::from_secs(31));
+            assert_eq!(status(unlock(3)).0, StatusCode::FORBIDDEN, "Cid n'est pas le premier arrivé");
+            unlock(2)?;
+            let (code, msg) = status(kick(&tx, &env, 7, 3, &by(2, json!({ "player_id": 2 }))));
+            assert_eq!(code, StatusCode::FORBIDDEN);
+            assert!(msg.contains("connecté"), "{msg}");
+            let out = kick(&tx, &env, 7, 1, &by(2, json!({ "player_id": 2 })))?;
+            assert_eq!(out.events[0].data["new_host_id"], 2);
+            assert_eq!(tx.one::<i64>("SELECT created_by FROM rooms WHERE id = 7", [])?, 2);
+            assert_eq!(tx.one::<i64>("SELECT COUNT(*) FROM room_player WHERE room_id = 7", [])?, 2);
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// QA-02 : lancement refusé tant qu'un membre prêt est hors ligne.
+    #[test]
+    fn start_waits_for_everyone() {
+        let (dir, db, env) = lobby("lancement");
+        db.with_writer(|c| {
+            c.execute_batch(
+                "INSERT INTO players (id, pseudo) VALUES (3, 'Cid'); INSERT INTO room_player (room_id, player_id) VALUES (7, 3);
+                 UPDATE room_player SET is_ready = 1;",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let _rx = online(&env, &[1, 2]);
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            let (code, msg) = status(crate::services::game::start(&tx, &env, 7, &input(Caller::Player(1), json!({ "player_id": 1 }))));
+            assert_eq!(code, StatusCode::CONFLICT);
+            assert_eq!(msg, "Cid est hors ligne : attends son retour, ou retire-le du salon.");
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A6/H6 : la même création reçue deux fois donne un seul salon ; une
+    /// création différente, ou celle d'un salon où quelqu'un est arrivé, en ouvre un autre.
+    #[test]
+    fn a_double_create_returns_the_same_room() {
+        let (dir, db, env) = lobby("double");
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            let create = |body: Value| store(&tx, &env, &input(Caller::Anonymous, body), None);
+            let first = create(json!({ "pseudo": "Zed" }))?;
+            let again = create(json!({ "pseudo": "zed" }))?;
+            assert_eq!(again.status, StatusCode::CREATED);
+            assert_eq!(again.body["room"], first.body["room"]);
+            assert_eq!(again.body["player"]["id"], first.body["player"]["id"]);
+            let other = create(json!({ "pseudo": "Zed", "max_players": 4 }))?;
+            assert_ne!(other.body["room"]["id"], first.body["room"]["id"]);
+            assert_eq!(tx.one::<i64>("SELECT COUNT(*) FROM rooms WHERE created_by = (SELECT id FROM players WHERE pseudo = 'Zed')", [])?, 2);
+            // Un ami est entré dans le premier : ce n'est plus un doublon
+            tx.execute("UPDATE rooms SET created_at = ?1", [clock::in_seconds_db(-2)])?;
+            tx.execute("INSERT INTO room_player (room_id, player_id) VALUES (?1, 2)", [first.body["room"]["id"].as_i64().unwrap()])?;
+            tx.execute("DELETE FROM rooms WHERE id = ?1", [other.body["room"]["id"].as_i64().unwrap()])?;
+            let third = create(json!({ "pseudo": "Zed" }))?;
+            assert_ne!(third.body["room"]["id"], first.body["room"]["id"]);
             Ok(())
         })
         .unwrap();

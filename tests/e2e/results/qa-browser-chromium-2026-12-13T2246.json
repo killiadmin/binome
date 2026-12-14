@@ -1,0 +1,63 @@
+{
+  "results": [
+    {
+      "ok": true,
+      "id": "QA-09",
+      "message": "hôte hors ligne depuis 30 s : la page du premier arrivé propose de retirer l'absent, le lancement attend son départ",
+      "detail": {
+        "avant_30s": false,
+        "retirer": true,
+        "lancement": " e2epgbjin11h1 est hors ligne : attends son retour, ou retire-le du salon."
+      }
+    },
+    {
+      "ok": false,
+      "id": "n11",
+      "message": "scénario interrompu : locator.click: Timeout 30000ms exceeded.",
+      "detail": "- waiting for locator('.modal.show').getByRole('button', { name: 'Retirer', exact: true })"
+    },
+    {
+      "ok": true,
+      "id": "QA-02",
+      "message": "vote bloqué par un absent : la page de l'hôte propose de l'exclure après 30 s, puis le vote se conclut",
+      "detail": {
+        "attente_30s": true,
+        "exclu": true,
+        "vote_clos": true,
+        "statut": "in_progress"
+      }
+    },
+    {
+      "ok": true,
+      "id": "QA-04",
+      "message": "hôte déconnecté pendant son tour : après 30 s, la page du premier joueur connecté passe son tour à sa place",
+      "detail": {
+        "tour": 1181,
+        "texte": "Partie en pause\n\ne2epgbjin13h1 est déconnecté depuis 30 s. C'est son tour de jouer.\n\nL'hôte (e2epgbjin13h1) est absent : tu décides à sa place.\n\nPasser son tour"
+      }
+    },
+    {
+      "ok": true,
+      "id": "QA-10",
+      "message": "joueur connecté qui ne répond plus depuis 3 min : la page de celui qui décide propose de l'exclure",
+      "detail": {
+        "bandeau": true,
+        "exclu": true
+      }
+    },
+    {
+      "ok": true,
+      "id": "JS",
+      "message": "aucune erreur JavaScript ni réponse 5xx dans les pages",
+      "detail": []
+    }
+  ],
+  "observations": [
+    {
+      "id": "JS",
+      "text": "vus depuis la page : aucun rejet ni exception non interceptés"
+    }
+  ],
+  "problems": [],
+  "shots": "/private/tmp/claude-501/s/222175658532/scratchpad/qa/shots-lot5"
+}

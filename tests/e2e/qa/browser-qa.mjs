@@ -15,7 +15,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context, TARGETS } from '../lib/context.mjs'
-import { Bot, everyone, marks, myCharacter, oracle, setupRoom, sleep, startGame, state } from './lib.mjs'
+import { Bot, closeAll, everyone, marks, myCharacter, oracle, setupRoom, sleep, startGame, state } from './lib.mjs'
 
 const args = process.argv.slice(2)
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1].split(',') : null
@@ -71,7 +71,8 @@ function watch(page, label) {
 /** Contexte navigateur dont on contrôle le WebSocket (coupure, retard des envois). */
 async function newPlayerContext(options = PHONE) {
     const context = await browser.newContext(options)
-    const net = { offline: false, delayUp: 0, sockets: [] }
+    // mute : la connexion reste ouverte mais n'apporte plus rien (event perdu)
+    const net = { offline: false, delayUp: 0, mute: false, sockets: [] }
     await context.routeWebSocket(/\/binome\/ws/, (ws) => {
         if (net.offline) {
             ws.close({ code: 4000, reason: 'hors ligne' }).catch(() => {})
@@ -79,7 +80,7 @@ async function newPlayerContext(options = PHONE) {
         }
         const server = ws.connectToServer()
         ws.onMessage((m) => (net.delayUp ? setTimeout(() => server.send(m), net.delayUp) : server.send(m)))
-        server.onMessage((m) => ws.send(m))
+        server.onMessage((m) => { if (!net.mute) ws.send(m) })
         ws.onClose(() => server.close().catch(() => {}))
         server.onClose(() => ws.close().catch(() => {}))
         net.sockets.push({ ws, server })
@@ -122,6 +123,12 @@ async function joinBot(name, room) {
     const res = await api.post('/rooms/join', { body: { pseudo: b.pseudo, code: room.code }, expect: 200 })
     b.setId(res.data.player.id)
     return b
+}
+
+/** Joueur créé par l'API : connecté au salon le temps du lancement (QA-02). */
+async function present(bot, s) {
+    await bot.connect()
+    await bot.sub(s.roomCh)
 }
 
 async function readyAll(roomId, bots) {
@@ -187,14 +194,28 @@ async function n1() {
     await page.locator('button[title="Je ne suis plus prêt"]').waitFor({ timeout: 8000 })
     await readyAll(s.room.id, s.bots)
 
+    // Hors ligne : le lancement est refusé (QA-02, lot 5)
     await net.goOffline()
     await sleep(1500)
+    const refused = await api.post('/rooms/:room/start', { params: { room: s.room.id }, body: { player_id: s.host.id } })
+    if (refused.status === 201) ctx.created.games.add(refused.data.game_id)
+    ok(refused.status === 409 && /hors ligne/.test(refused.data?.message ?? ''), 'A10/QA-02', 'lancement refusé tant qu\'un joueur du salon est hors ligne', { status: refused.status, message: refused.data?.message })
+    const seen = s.host.rt.mark()
+    await net.goOnline()
+    await s.host.rt.waitFor((e) => e.event === 'presence:joining' && e.data.id === C.id, { since: seen, timeout: 15_000 })
+
+    // Lancement accepté, mais game.started perdu (connexion muette) puis coupure :
+    // au retour, la page relit le salon et bascule sur la partie (QA-01)
+    net.mute = true
     const gameId = (await api.post('/rooms/:room/start', { params: { room: s.room.id }, body: { player_id: s.host.id }, expect: 201 })).data.game_id
     ctx.created.games.add(gameId)
-    await sleep(3000)
+    await sleep(1000)
+    await net.goOffline()
+    await sleep(1500)
+    net.mute = false
     await net.goOnline()
     const back = await page.waitForURL(/\/game\/\d+/, { timeout: 20_000 }).then(() => true, () => false)
-    ok(back, 'A11/H1', 'joueur hors ligne au lancement : à son retour, la page bascule sur la partie')
+    ok(back, 'A11/H1', 'lancement manqué (event perdu, connexion coupée) : à son retour, la page bascule sur la partie')
     if (!back) {
         await shot(page, 'n1-reste-au-salon')
         observe('H1', `20 s après le retour du réseau : URL ${new URL(page.url()).pathname}, statut affiché « ${(await page.locator('.pill').allInnerTexts()).join(' / ')} »`)
@@ -219,8 +240,10 @@ async function n2() {
     const s = await setupRoom(ctx, 2, 'n2h', { subscribe: true })
     const C = await joinBot('n2c', s.room)
     await readyAll(s.room.id, [...s.bots, C])
+    await present(C, s)
     const gameId = (await api.post('/rooms/:room/start', { params: { room: s.room.id }, body: { player_id: s.host.id }, expect: 201 })).data.game_id
     ctx.created.games.add(gameId)
+    C.rt.close()
     for (const b of s.bots) await b.sub(`game.${gameId}`)
     for (const b of [...s.bots, C]) await vote(gameId, b)
     await sleep(500)
@@ -337,8 +360,10 @@ async function n5() {
     const s = await setupRoom(ctx, 2, 'n5h')
     const C = await joinBot('n5c', s.room)
     await readyAll(s.room.id, [...s.bots, C])
+    await present(C, s)
     const gameId = (await api.post('/rooms/:room/start', { params: { room: s.room.id }, body: { player_id: s.host.id }, expect: 201 })).data.game_id
     ctx.created.games.add(gameId)
+    C.rt.close()
     for (const b of [...s.bots, C]) await vote(gameId, b)
     const { context, net } = await newPlayerContext()
     const page = await context.newPage()
@@ -554,7 +579,10 @@ async function n7() {
     const evil = new Bot(ctx, 'x')
     evil.pseudo = htmlName
     const j = await api.post('/rooms/join', { body: { pseudo: htmlName, code: s.room.code } })
-    if (j.status === 200) evil.setId(j.data.player.id)
+    if (j.status === 200) {
+        evil.setId(j.data.player.id)
+        await present(evil, s)
+    }
     const all = j.status === 200 ? [...s.bots, evil] : s.bots
     const host = s.host
     const guest = s.guests[0]
@@ -659,12 +687,19 @@ async function n8({ waitLoaded = false } = {}) {
     const pageOn = await page.evaluate(() => location.pathname)
     observe('N8', `${waitLoaded ? 'retour APRÈS chargement' : 'retour PENDANT le chargement'} : page ${pageOn}, présence dans game.${gameId} vue par l'hôte : ${inGame.join(' → ') || 'aucune'}`)
     ok(inGame.length === 0 || inGame.at(-1) === 'leaving', 'N8b', `${waitLoaded ? 'retour après chargement' : 'retour pendant le chargement'} : plus abonné à la partie une fois la page quittée`, inGame)
-    await page.locator('.modal.show').getByRole('button', { name: /Abandonner/ }).click()
-    await sleep(1500)
-    for (const b of s.bots) await vote(gameId, b)
+    const modal = page.locator('.modal.show')
+    await modal.getByRole('button', { name: /Abandonner/ }).click()
+    const confirm = modal.getByRole('button', { name: /Quitter la partie/ })
+    const asked = await confirm.waitFor({ timeout: 5000 }).then(() => true, () => false)
+    ok(asked, 'N8', '« Abandonner » demande une confirmation (binôme éliminé, 0 point)')
+    if (asked) await confirm.click()
+    await modal.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {})
+    await sleep(500)
+    for (const b of s.bots) await vote(gameId, b).catch(() => {})
     const st = await state(ctx, gameId)
-    const seated = st.players.some((p) => p.id === C.id)
-    ok(!seated || st.characters_confirmed, 'N8', '« Abandonner » : la partie n\'attend plus ce joueur', { toujours_assis: seated, vote_en_cours: !st.characters_confirmed, acceptes: st.accepted_player_ids.length })
+    const mine = st.players.find((p) => p.id === C.id)
+    ok(!!mine?.is_excluded && (st.characters_confirmed || st.status === 'finished'), 'N8', '« Abandonner » : le joueur quitte la partie (exclu), elle ne l\'attend plus',
+        { exclu: mine?.is_excluded, vote_clos: st.characters_confirmed, statut: st.status })
     const presence = s.host.rt.log.filter((e) => e.event.startsWith('presence:') && e.data.id === C.id).map((e) => `${e.channel} ${e.event.split(':')[1]}`)
     observe('N8', `présence du joueur vue par l'hôte : ${presence.join(' → ')}`)
     const create = page.getByRole('button', { name: /Créer une partie/ })
@@ -673,7 +708,7 @@ async function n8({ waitLoaded = false } = {}) {
         const resp = page.waitForResponse((r) => r.request().method() === 'POST' && /\/api\/rooms$/.test(new URL(r.url()).pathname), { timeout: 8000 }).catch(() => null)
         await create.click()
         const r = await resp
-        observe('N8', `après « Abandonner », créer un nouveau salon → ${r?.status() ?? 'aucune requête'} (alors que le joueur est toujours assis dans la partie ${gameId})`)
+        observe('N8', `après « Abandonner », créer un nouveau salon → ${r?.status() ?? 'aucune requête'}`)
     }
     const excl = await api.post('/games/:game/players/:player/exclude', { params: { game: gameId, player: C.id }, body: { player_id: s.host.id } })
     observe('N8', `l'hôte tente d'exclure le joueur parti → ${excl.status} « ${excl.data?.message} »`)
@@ -729,7 +764,162 @@ async function n9() {
     for (const b of s.bots) if (b.rt && !b.rt.closed) b.rt.close()
 }
 
-const SCENARIOS = { n1, n2, n3, n4, n5, n6, n7, n8, n8slow: () => n8({ waitLoaded: true }), n9 }
+// ─── N11 (A8 / QA-09) : hôte parti du salon, le premier arrivé mène à sa place ─
+
+async function n11() {
+    const s = await setupRoom(ctx, 1, 'n11h')
+    const D = await joinBot('n11d', s.room) // 2e arrivé : c'est la page
+    const others = [await joinBot('n11e', s.room), await joinBot('n11f', s.room)]
+    for (const b of others) await present(b, s)
+    const { context } = await newPlayerContext()
+    const page = await context.newPage()
+    watch(page, 'N11')
+    const seen = s.host.rt.mark()
+    await openAs(page, await identity(D), { roomId: s.room.id, gameCode: s.room.code, playerId: D.id, hostId: s.host.id, isHost: false, gameId: null }, '/rooms')
+    await s.host.rt.waitFor((e) => e.event === 'presence:joining' && e.data.id === D.id, { since: seen, timeout: 10_000 })
+    await readyAll(s.room.id, [s.host, D, ...others])
+    s.host.disconnect()
+    await sleep(5000)
+    const early = await page.locator('.delegate-hint').isVisible().catch(() => false)
+    await page.locator('.delegate-hint').waitFor({ timeout: 45_000 })
+    const remove = page.locator('.player-token', { hasText: s.host.pseudo }).locator('.player-token__kick')
+    const blocked = await page.locator('.start-blocked').innerText().catch(() => '')
+    const offered = await remove.isVisible()
+    ok(!early && offered && /hors ligne/.test(blocked), 'QA-09', 'hôte hors ligne depuis 30 s : la page du premier arrivé propose de retirer l\'absent, le lancement attend son départ',
+        { avant_30s: early, retirer: offered, lancement: blocked })
+    await shot(page, 'n11-delegue')
+    await remove.click()
+    // Nom accessible = glyphe de l'icône + texte : « Retirer » seul, pas « Retirer et verrouiller »
+    await page.locator('.modal.show').getByRole('button', { name: /Retirer$/ }).click()
+    const crowned = await page.locator('.player-token', { hasText: D.pseudo }).locator('.player-token__crown').waitFor({ timeout: 8000 }).then(() => true, () => false)
+    const play = page.getByRole('button', { name: /Démarrer la partie/ })
+    await play.waitFor({ timeout: 8000 })
+    await page.waitForFunction(() => !document.querySelector('.play-btn')?.disabled, null, { timeout: 8000 }).catch(() => {})
+    await play.click()
+    const started = await page.waitForURL(/\/game\/\d+/, { timeout: 10_000 }).then(() => true, () => false)
+    const gameId = started ? Number(new URL(page.url()).pathname.match(/game\/(\d+)/)[1]) : null
+    if (gameId) ctx.created.games.add(gameId)
+    ok(crowned && started, 'QA-09', 'retirer l\'hôte absent : le joueur devient hôte et lance la partie depuis sa page', { couronne: crowned, partie: gameId })
+    if (gameId) await adminEnd(gameId)
+    await context.close()
+    for (const b of others) if (b.rt && !b.rt.closed) b.rt.close()
+}
+
+// ─── N12 (H2 / QA-02) : vote bloqué par un absent, l'hôte l'exclut ───────────
+
+async function n12() {
+    const s = await setupRoom(ctx, 5, 'n12h') // 2 binômes + orphelin : la partie survit à l'exclusion
+    const [H] = s.bots
+    const gone = s.bots[4]
+    const { context } = await newPlayerContext()
+    const page = await context.newPage()
+    watch(page, 'N12')
+    await openAs(page, await identity(H), { roomId: s.room.id, gameCode: s.room.code, playerId: H.id, hostId: H.id, isHost: true, gameId: null }, '/rooms')
+    await page.locator('.player-token').nth(4).waitFor({ timeout: 10_000 })
+    await readyAll(s.room.id, s.bots)
+    const gameId = (await api.post('/rooms/:room/start', { params: { room: s.room.id }, body: { player_id: H.id }, expect: 201 })).data.game_id
+    ctx.created.games.add(gameId)
+    await page.waitForURL(/\/game\/\d+/, { timeout: 10_000 })
+    gone.disconnect() // ferme son navigateur pendant le vote
+    for (const b of s.bots.filter((x) => x !== gone)) await vote(gameId, b)
+    const banner = page.locator('.vote-absent-banner')
+    await banner.waitFor({ timeout: 15_000 })
+    const button = banner.getByRole('button', { name: /Exclure/ })
+    const waiting = await button.isDisabled()
+    await shot(page, 'n12-vote-en-attente')
+    await page.waitForFunction(() => document.querySelector('.vote-absent-banner .afk-exclude')?.disabled === false, null, { timeout: 45_000 })
+    await button.click()
+    await page.locator('.modal.show').getByRole('button', { name: /Exclure/ }).click()
+    let st = await state(ctx, gameId)
+    for (let i = 0; i < 16 && !st.characters_confirmed && st.status !== 'finished'; i++) {
+        await sleep(500)
+        st = await state(ctx, gameId)
+    }
+    const excluded = !!st.players.find((p) => p.id === gone.id)?.is_excluded
+    ok(waiting && excluded && st.characters_confirmed, 'QA-02', 'vote bloqué par un absent : la page de l\'hôte propose de l\'exclure après 30 s, puis le vote se conclut',
+        { attente_30s: waiting, exclu: excluded, vote_clos: st.characters_confirmed, statut: st.status })
+    await adminEnd(gameId)
+    await context.close()
+    closeAll(s)
+}
+
+// ─── N13 (H9 / QA-04, C10 / QA-10) : délégué en partie, joueur inactif ───────
+
+async function n13() {
+    const s = await setupRoom(ctx, 1, 'n13h')
+    const P = await joinBot('n13p', s.room) // 2e id : premier dans l'ordre de passage après l'hôte
+    const others = [await joinBot('n13e', s.room), await joinBot('n13f', s.room)]
+    for (const b of others) await present(b, s)
+    const { context } = await newPlayerContext()
+    const page = await context.newPage()
+    watch(page, 'N13')
+    const seen = s.host.rt.mark()
+    await openAs(page, await identity(P), { roomId: s.room.id, gameCode: s.room.code, playerId: P.id, hostId: s.host.id, isHost: false, gameId: null }, '/rooms')
+    await s.host.rt.waitFor((e) => e.event === 'presence:joining' && e.data.id === P.id, { since: seen, timeout: 10_000 })
+    const all = [s.host, P, ...others]
+    await readyAll(s.room.id, all)
+    const gameId = (await api.post('/rooms/:room/start', { params: { room: s.room.id }, body: { player_id: s.host.id }, expect: 201 })).data.game_id
+    ctx.created.games.add(gameId)
+    const gameCh = `game.${gameId}`
+    for (const b of [s.host, ...others]) await b.sub(gameCh)
+    await page.waitForURL(/\/game\/\d+/, { timeout: 10_000 })
+    for (const b of all) await vote(gameId, b)
+    let st = await state(ctx, gameId)
+    for (let i = 0; i < 10 && !st.current_round; i++) {
+        await sleep(300)
+        st = await state(ctx, gameId)
+    }
+    if (st.current_round?.current_player_id !== s.host.id) {
+        observe('N13', `tour 1 à ${st.current_round?.current_player_id}, pas à l'hôte ${s.host.id} : scénario non joué`)
+        await adminEnd(gameId)
+        await context.close()
+        for (const b of others) if (b.rt && !b.rt.closed) b.rt.close()
+        return
+    }
+
+    // QA-04 : l'hôte, dont c'est le tour, ferme son navigateur
+    s.host.disconnect()
+    const pause = page.locator('.info-banner--afk', { hasText: 'Partie en pause' })
+    await pause.waitFor({ timeout: 15_000 })
+    const skip = pause.getByRole('button', { name: /Passer son tour/ })
+    await page.waitForFunction(() => document.querySelector('.afk-skip')?.disabled === false, null, { timeout: 45_000 })
+    const hint = await pause.innerText()
+    await shot(page, 'n13-delegue')
+    await skip.click()
+    for (let i = 0; i < 16 && st.current_round?.current_player_id === s.host.id; i++) {
+        await sleep(500)
+        st = await state(ctx, gameId)
+    }
+    ok(/tu décides à sa place/.test(hint) && st.current_round?.current_player_id !== s.host.id, 'QA-04',
+        'hôte déconnecté pendant son tour : après 30 s, la page du premier joueur connecté passe son tour à sa place', { tour: st.current_round?.current_player_id, texte: hint.slice(0, 160) })
+
+    // QA-10 : la cible d'une question, connectée, ne répond jamais
+    const [idle] = others
+    const cur = st.current_round?.current_player_id
+    if (cur !== P.id) {
+        observe('N13', `après le passage, tour de ${cur} (attendu : la page ${P.id}) : QA-10 non joué`)
+    } else {
+        await api.post('/games/:game/rounds/:round/question', {
+            params: { game: gameId, round: st.current_round.id }, body: { player_id: P.id, target_player_id: idle.id, question: 'Est-il toujours là ?' }, expect: 200,
+        })
+        const slow = page.locator('.idle-banner')
+        const shown = await slow.waitFor({ timeout: 200_000 }).then(() => true, () => false)
+        await shot(page, 'n13-au-ralenti')
+        if (shown) {
+            await slow.getByRole('button', { name: /Exclure/ }).click()
+            await page.locator('.modal.show').getByRole('button', { name: /Exclure/ }).click()
+            await sleep(1500)
+        }
+        st = await state(ctx, gameId)
+        const excluded = !!st.players.find((p) => p.id === idle.id)?.is_excluded
+        ok(shown && excluded, 'QA-10', 'joueur connecté qui ne répond plus depuis 3 min : la page de celui qui décide propose de l\'exclure', { bandeau: shown, exclu: excluded })
+    }
+    await adminEnd(gameId)
+    await context.close()
+    for (const b of others) if (b.rt && !b.rt.closed) b.rt.close()
+}
+
+const SCENARIOS = { n1, n2, n3, n4, n5, n6, n7, n8, n8slow: () => n8({ waitLoaded: true }), n9, n11, n12, n13 }
 for (const name of only ?? Object.keys(SCENARIOS)) {
     console.log(`▶ ${name}`)
     const t = Date.now()

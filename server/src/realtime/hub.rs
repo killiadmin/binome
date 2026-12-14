@@ -8,6 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -57,14 +58,35 @@ struct Conn {
     channels: HashSet<String>,
 }
 
-#[derive(Default)]
 struct State {
     conns: HashMap<ConnId, Conn>,
     /// canal → connexions abonnées
     subscribers: HashMap<String, HashSet<ConnId>>,
     /// canal de présence → joueur → (nombre de connexions, membre)
     presence: HashMap<String, HashMap<i64, (usize, Member)>>,
+    /// (canal de présence, joueur) → instant de son départ (dernier `leaving`) ;
+    /// retiré à son retour. Voir [`Hub::offline_for`].
+    left_at: HashMap<(String, i64), Instant>,
+    /// Démarrage du hub : un joueur jamais vu sur un canal est absent depuis là.
+    started: Instant,
 }
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            conns: HashMap::new(),
+            subscribers: HashMap::new(),
+            presence: HashMap::new(),
+            left_at: HashMap::new(),
+            started: Instant::now(),
+        }
+    }
+}
+
+/// Au-delà, les départs anciens sont oubliés : `offline_for` retombe sur le
+/// démarrage du hub, plus ancien encore, donc le résultat reste vrai (« au moins »).
+const LEFT_AT_CAP: usize = 10_000;
+const LEFT_AT_KEEP: Duration = Duration::from_secs(3600);
 
 #[derive(Default)]
 pub struct Hub {
@@ -116,6 +138,7 @@ impl Hub {
         };
         let members: Vec<Member> = entry.values().map(|(_, m)| m.clone()).collect();
         if first {
+            st.left_at.remove(&(channel.to_string(), member.id));
             let msg = frame(json!({ "op": "joining", "ch": channel, "member": member }));
             Self::send_to_channel(&st, channel, &msg, Some(conn), Some(member.id));
         }
@@ -166,6 +189,10 @@ impl Hub {
             st.presence.remove(channel);
         }
         if let Some(member) = gone {
+            if st.left_at.len() >= LEFT_AT_CAP {
+                st.left_at.retain(|_, at| at.elapsed() < LEFT_AT_KEEP);
+            }
+            st.left_at.insert((channel.to_string(), member.id), Instant::now());
             let msg = frame(json!({ "op": "leaving", "ch": channel, "member": member }));
             Self::send_to_channel(st, channel, &msg, None, None);
         }
@@ -209,6 +236,29 @@ impl Hub {
 
     pub fn is_online(&self, channel: &str, player_id: i64) -> bool {
         self.lock().presence.get(channel).is_some_and(|m| m.contains_key(&player_id))
+    }
+
+    /// Depuis combien de temps le joueur est absent du canal de présence : `None`
+    /// s'il y est. Jamais vu depuis le démarrage du serveur : absent depuis le
+    /// démarrage. Sert aux délais qui donnent un droit à un autre joueur (hôte
+    /// absent, audit QA-04 / QA-09) : un simple rechargement de page ne suffit pas.
+    pub fn offline_for(&self, channel: &str, player_id: i64) -> Option<Duration> {
+        let st = self.lock();
+        if st.presence.get(channel).is_some_and(|m| m.contains_key(&player_id)) {
+            return None;
+        }
+        let since = st.left_at.get(&(channel.to_string(), player_id)).copied().unwrap_or(st.started);
+        Some(since.elapsed())
+    }
+
+    /// Tests : fait comme si chaque départ (et le démarrage) datait de `by` plus tôt.
+    #[cfg(test)]
+    pub fn age(&self, by: Duration) {
+        let mut st = self.lock();
+        st.started = st.started.checked_sub(by).unwrap_or(st.started);
+        for at in st.left_at.values_mut() {
+            *at = at.checked_sub(by).unwrap_or(*at);
+        }
     }
 
     /// Désabonne de force toutes les connexions d'un joueur d'un canal (joueur
@@ -369,5 +419,26 @@ mod tests {
         // La fin de session qui suit ne fait plus rien
         hub.unregister(b1);
         assert!(drain(&mut ra).is_empty());
+    }
+
+    #[test]
+    fn offline_for_counts_from_the_last_departure() {
+        let hub = Hub::default();
+        let (a1, _ra1) = conn(&hub, Some(1));
+        let (a2, _ra2) = conn(&hub, Some(1));
+        // Jamais vu : absent depuis le démarrage
+        hub.age(Duration::from_secs(100));
+        assert!(hub.offline_for("room.1", 1).is_some_and(|d| d >= Duration::from_secs(100)));
+        hub.subscribe(a1, "room.1", m(1));
+        hub.subscribe(a2, "room.1", m(1));
+        assert_eq!(hub.offline_for("room.1", 1), None);
+        hub.unregister(a1); // un onglet reste : toujours là
+        assert_eq!(hub.offline_for("room.1", 1), None);
+        hub.unregister(a2); // vient de partir : le compteur repart de zéro
+        assert!(hub.offline_for("room.1", 1).is_some_and(|d| d < Duration::from_secs(5)));
+        hub.age(Duration::from_secs(31));
+        assert!(hub.offline_for("room.1", 1).is_some_and(|d| d >= Duration::from_secs(31)));
+        // Autre canal, jamais rejoint : depuis le démarrage
+        assert!(hub.offline_for("game.9", 1).is_some_and(|d| d >= Duration::from_secs(131)));
     }
 }

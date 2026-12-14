@@ -34,7 +34,7 @@ qu'après l'avoir reçu. L'event `binome.discovered`, écouté par le front, n'e
 | `player.left` | `room.{id}` | Départ (+ `new_host_id` si l'hôte part) ; liste vide = salon fermé par l'admin | ✓ |
 | `room.settings.updated` | `room.{id}` | L'hôte change les réglages | ✓ |
 | `room.lock.updated` | `room.{id}` | L'hôte verrouille / déverrouille l'entrée du salon | ✓ |
-| `player.kicked` | `room.{id}` | L'hôte exclut un joueur (l'exclu le reçoit aussi, avant d'être désabonné) | ✓ |
+| `player.kicked` | `room.{id}` | L'hôte exclut un joueur (l'exclu le reçoit aussi, avant d'être désabonné) ; `new_host_id` si le délégué a retiré l'hôte absent | ✓ |
 | `room.kicked` | `player.{id}` de l'exclu | Exclusion du salon (page de partie d'un spectateur) | ✓ |
 | `game.started` | `room.{id}` + `game.{id}` | Lancement | ✓ |
 | `player.avatar.updated` | `room.{id}` de chaque salon du joueur + `game.{id}` en cours | Photo modifiée / retirée | ✓ |
@@ -49,8 +49,8 @@ qu'après l'avoir reçu. L'event `binome.discovered`, écouté par le front, n'e
 | `card.draw.finished` | `game.{id}` | Tirage clos (montré, gardé ou expiré — indiscernables) | ✓ |
 | `accusation.confirmed` | `game.{id}` | Accusation tranchée (par l'accusé ou par le serveur) | ✓ |
 | `player.eliminated` | `game.{id}` | Accusation juste | ✓ |
-| `player.excluded` | `game.{id}` | Exclusion par l'hôte | ✓ |
-| `turn.skipped` | `game.{id}` | Tour passé par l'hôte (`reason`: `turn` | `accusation` | `draw`) | ✓ |
+| `player.excluded` | `game.{id}` | Exclusion par l'hôte ou son délégué, ou départ volontaire (`excluded_by` = l'exclu) | ✓ |
+| `turn.skipped` | `game.{id}` | Tour passé par l'hôte ou son délégué (`skipped_by`, `reason`: `turn` | `accusation` | `draw`) | ✓ |
 | `question.voted` | `game.{id}` | Vote meilleure question (tous les votes du round) | ✓ |
 | `reaction.sent` | `game.{id}` | Réaction rapide (rien n'est stocké) | ✓ |
 | `game.ended` | `game.{id}` | Fin de partie : gagnants, stats, révélation complète ; `ended_by_admin` si arrêtée depuis l'administration (aucun gagnant) | ✓ |
@@ -126,6 +126,7 @@ $                                                object
 $.kicked_by                                      object
 $.kicked_by.id                                   int
 $.kicked_by.pseudo                               string
+$.new_host_id                                    null
 $.player                                         object
 $.player.id                                      int
 $.player.pseudo                                  string

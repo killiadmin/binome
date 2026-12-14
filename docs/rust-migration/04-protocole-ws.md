@@ -55,7 +55,12 @@ lui-même l'accès (audit QA du 2026-12-13, `docs/qa/`) :
   posé le mot de passe n'attend pas : il rouvre aussitôt avec le nouveau jeton de la réponse
   (`renewRealtimeToken()`), canaux compris. Les autres n'ont plus qu'un accès visiteur. La présence sert aussi au serveur
 (« pseudo déjà connecté », « joueur hors ligne » pour passer un tour ou exclure) : lecture en
-mémoire, plus d'appel HTTP à Reverb.
+mémoire, plus d'appel HTTP à Reverb. Le hub note aussi l'instant du dernier `leaving` de chaque
+joueur sur chaque canal de présence (`Hub::offline_for`, depuis le démarrage du serveur s'il n'y a
+jamais été) : c'est cette durée, mesurée par le serveur, qui ouvre la délégation quand l'hôte est
+absent depuis 30 s, le retrait d'un membre absent du salon et l'exclusion d'un votant absent
+(lot 5 de l'audit QA). Elle est perdue au redémarrage : tout absent compte alors depuis le
+redémarrage.
 
 ## Robustesse
 

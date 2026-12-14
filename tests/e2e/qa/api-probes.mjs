@@ -73,19 +73,20 @@ export async function rooms(ctx) {
     ctx.created.players.add(pid)
     const token = login.data.token
     const dbl = await parallel([0, 1].map(() => () => api.post('/rooms', { body: { pseudo: login.data.player.pseudo }, headers: { 'X-Profile-Token': token } })))
-    const roomsMade = dbl.filter((r) => r.status === 201).map((r) => r.data.room)
-    ctx.check(roomsMade.length === 1, 'A6/H6 double « Créer une partie » simultané : un seul salon créé', { tally: tally(dbl), rooms: roomsMade.map((r) => r.code) })
+    // Le doublon reçoit le salon déjà créé (201, même corps) : on compte les salons distincts
+    const roomsMade = [...new Map(dbl.filter((r) => r.status === 201).map((r) => [r.data.room.id, r.data.room])).values()]
+    ctx.check(roomsMade.length === 1, 'A6/H6 double « Créer une partie » simultané : un seul salon créé', { tally: tally(dbl), rooms: dbl.map((r) => r.data?.room?.code) })
     for (const r of roomsMade) {
         const inRoom = (await api.get('/rooms/:room', { params: { room: r.id }, expect: 200 })).data.room.players.some((p) => p.id === pid)
         ctx.observe('H6', `salon ${r.code} : le joueur en est membre = ${inRoom}`)
     }
     const seq = await api.post('/rooms', { body: { pseudo: login.data.player.pseudo }, headers: { 'X-Profile-Token': token } })
-    ctx.observe('H6', `3e création à la suite (même joueur, toujours membre des précédents) → ${seq.status}`)
+    ctx.observe('H6', `3e création à la suite, dans les 5 s (même joueur) → ${seq.status}, ${seq.data?.room?.id === roomsMade[0]?.id ? 'même salon (doublon écarté)' : 'nouveau salon'}`)
     const profileNow = (await api.get('/profile', { headers: { 'X-Profile-Token': token }, expect: 200 })).data
     ctx.observe('H6', `GET /profile.current après plusieurs créations → salon ${profileNow.current?.room_code ?? 'aucun'}`)
 
     // A6 — double bascule « prêt »
-    const rdy = await setupRoom(ctx, 3, 'a6r', { subscribe: false })
+    const rdy = await setupRoom(ctx, 3, 'a6r')
     const gid = rdy.guests[0].id
     const toggles = await parallel([0, 1].map(() => () => api.patch('/rooms/:room/ready', { params: { room: rdy.room.id }, body: { player_id: gid } })))
     const after = (await api.get('/rooms/:room', { params: { room: rdy.room.id }, expect: 200 })).data.room.players.find((p) => p.id === gid)
@@ -102,49 +103,79 @@ export async function rooms(ctx) {
     ctx.check(tally(starts)[201] === 1 && tally(starts)[409] === 1, 'A9 double lancement simultané : une seule partie', tally(starts))
     const started = starts.find((r) => r.status === 201)
     if (started) await adminEnd(ctx, started.data.game_id)
+    closeAll(rdy)
 
-    // A8 — l'hôte ferme son navigateur dans le salon
-    const lob = await setupRoom(ctx, 3, 'a8')
-    for (const b of lob.bots) await api.patch('/rooms/:room/ready', { params: { room: lob.room.id }, body: { player_id: b.id }, expect: 200 })
+    // A8 / QA-09 — l'hôte ferme son navigateur dans le salon. Règle (lot 5) : après
+    // 30 s, le premier membre connecté (ordre d'arrivée) mène le salon à sa place,
+    // retire les absents (l'hôte compris, il devient alors hôte) et lance.
+    const lob = await setupRoom(ctx, 4, 'a8')
+    for (const b of lob.bots) await api.patch('/rooms/:room/ready', { params: { room: lob.room.id }, body: { player_id: b.id, ready: true }, expect: 200 })
+    const [first, second] = lob.guests
+    const kick = (by, target) => api.post('/rooms/:room/players/:player/kick', { params: { room: lob.room.id, player: target.id }, body: { player_id: by.id } })
     lob.host.disconnect()
     await sleep(500)
-    const guestStart = await api.post('/rooms/:room/start', { params: { room: lob.room.id }, body: { player_id: lob.guests[0].id } })
+    const early = await kick(first, lob.host)
+    ctx.check(early.status === 403, 'A8 hôte parti depuis moins de 30 s : personne ne le retire (simple rechargement possible)', { status: early.status, message: early.data?.message })
+    await sleep(31_000)
+    const notFirst = await kick(second, lob.host)
+    const m = marks([first, second])
+    const removed = await kick(first, lob.host)
+    const [ev] = await everyone([second], lob.roomCh, 'player.kicked', { since: m }).catch(() => [null])
     const hostNow = (await api.get('/rooms/:room', { params: { room: lob.room.id }, expect: 200 })).data.room.created_by
-    ctx.check(guestStart.status === 201 || hostNow !== lob.host.id,
-        'A8 hôte parti (navigateur fermé) : les autres peuvent encore lancer, ou l\'hôte est transféré',
-        { guestStart: guestStart.status, hostStill: hostNow === lob.host.id })
+    const guestStart = await api.post('/rooms/:room/start', { params: { room: lob.room.id }, body: { player_id: first.id } })
     if (guestStart.status === 201) ctx.created.games.add(guestStart.data.game_id)
+    ctx.check(notFirst.status === 403 && removed.status === 200 && hostNow === first.id && ev?.data?.new_host_id === first.id && guestStart.status === 201,
+        'A8/QA-09 hôte parti depuis 30 s : le premier arrivé le retire du salon, devient hôte et lance la partie',
+        { autreMembre: notFirst.status, retrait: [removed.status, removed.data?.message], nouvelHote: hostNow === first.id, event: ev?.data?.new_host_id, lancement: [guestStart.status, guestStart.data?.message] })
+    if (guestStart.status === 201) await adminEnd(ctx, guestStart.data.game_id)
     closeAll(lob)
 }
 
-// ─── H2 / A10 — un joueur prêt puis hors ligne bloque le vote ────────────────
+// ─── H2 / A10 / QA-02 — un joueur absent au lancement ou pendant le vote ─────
+// Règle (lot 5) : lancement refusé tant qu'un membre est hors ligne ; pendant
+// le vote, l'hôte exclut un absent (30 s), le vote se conclut sans lui.
 
 export async function voteBlock(ctx) {
     const { api } = ctx
-    const s = await setupRoom(ctx, 3, 'h2')
-    for (const b of s.bots) await api.patch('/rooms/:room/ready', { params: { room: s.room.id }, body: { player_id: b.id }, expect: 200 })
-    const [host, b, c] = s.bots
+    const s = await setupRoom(ctx, 5, 'h2')
+    for (const b of s.bots) await api.patch('/rooms/:room/ready', { params: { room: s.room.id }, body: { player_id: b.id, ready: true }, expect: 200 })
+    const [host] = s.bots
+    const c = s.bots[2]
     c.disconnect()
     await sleep(500)
-    const lobby = (await api.get('/rooms/:room', { params: { room: s.room.id }, expect: 200 })).data.room.players.find((p) => p.id === c.id)
-    ctx.observe('H2', `joueur prêt puis navigateur fermé : toujours is_ready=${lobby.is_ready} dans le salon`)
+    const refused = await api.post('/rooms/:room/start', { params: { room: s.room.id }, body: { player_id: host.id } })
+    if (refused.status === 201) ctx.created.games.add(refused.data.game_id)
+    ctx.check(refused.status === 409 && /hors ligne/.test(refused.data?.message ?? ''), 'H2/A10 lancement refusé tant qu\'un joueur du salon est hors ligne',
+        { status: refused.status, message: refused.data?.message })
+    if (refused.status === 201) return
+
+    await c.reconnect()
+    await sleep(300)
     const start = await api.post('/rooms/:room/start', { params: { room: s.room.id }, body: { player_id: host.id } })
-    ctx.observe('H2', `lancement avec un joueur prêt mais hors ligne → ${start.status}`)
-    if (start.status !== 201) return
+    if (start.status !== 201) {
+        ctx.check(false, 'H2 lancement une fois tout le monde revenu', { status: start.status, message: start.data?.message })
+        return
+    }
     const gameId = start.data.game_id
     ctx.created.games.add(gameId)
-    for (const p of [host, b]) {
-        await p.sub(`game.${gameId}`)
+    const present = s.bots.filter((b) => b !== c)
+    for (const p of present) await p.sub(`game.${gameId}`)
+    // c ferme son navigateur pendant le vote, les autres acceptent
+    c.disconnect()
+    for (const p of present) {
         const ch = await myCharacter(ctx, gameId, p)
         await api.post('/games/:game/character-vote', { params: { game: gameId }, body: { player_id: p.id, character_id: ch.id, accepted: true }, expect: 200 })
     }
-    await sleep(31_000) // au-delà du délai de 30 s après lequel le front propose les boutons de l'hôte
     const skip = await api.post('/games/:game/skip-turn', { params: { game: gameId }, body: { player_id: host.id } })
+    ctx.observe('H2', `passer un tour pendant le vote → ${skip.status} « ${skip.data?.message} » (aucun tour n'existe encore)`)
+    await sleep(31_000) // au-delà du délai de 30 s après lequel le front propose l'exclusion
+    const m = marks(present)
     const excl = await api.post('/games/:game/players/:player/exclude', { params: { game: gameId, player: c.id }, body: { player_id: host.id } })
+    const begun = await everyone([host], `game.${gameId}`, 'round.started', { since: m }).then(() => true, () => false)
     const st = await state(ctx, gameId)
-    ctx.check(skip.status === 200 || excl.status === 200,
-        'H2 vote des personnages : l\'hôte a un recours contre un joueur hors ligne qui ne vote pas',
-        { skip: [skip.status, skip.data?.message], exclude: [excl.status, excl.data?.message], accepted: st.accepted_player_ids, voting: !st.characters_confirmed })
+    ctx.check(excl.status === 200 && st.players.find((p) => p.id === c.id)?.is_excluded && (st.characters_confirmed || st.status === 'finished') && (begun || st.status === 'finished'),
+        'H2/QA-02 vote bloqué par un absent : l\'hôte l\'exclut après 30 s, le vote se conclut et la partie commence',
+        { exclude: [excl.status, excl.data?.message], vote_clos: st.characters_confirmed, statut: st.status, round: begun })
     await adminEnd(ctx, gameId)
     closeAll(s)
 }
@@ -242,42 +273,75 @@ export async function postEnd(ctx) {
     }
 }
 
-// ─── H9 / D8 / C10 — joueur qui bloque sans recours ──────────────────────────
+// ─── H9 / D8 / C10 / QA-08 — joueur qui bloque ───────────────────────────────
+// Règles (lot 5) : hôte absent depuis 30 s → le premier joueur connecté (ordre
+// de passage) décide à sa place ; joueur connecté inactif depuis 3 min →
+// excluable ; un joueur peut quitter la partie lui-même. Les attentes longues
+// tournent en parallèle.
 
 export async function blockers(ctx) {
     const { api } = ctx
+    const exclude = (s, target, by) => api.post('/games/:game/players/:player/exclude', { params: { game: s.gameId, player: target.id }, body: { player_id: by.id } })
 
-    // H9 : l'hôte, dont c'est le tour, se déconnecte
-    {
-        const s = await readyGame(ctx, 3, 'h9')
+    // H9 / D8 : l'hôte se déconnecte pendant la partie
+    const hostAway = async () => {
+        const s = await readyGame(ctx, 4, 'h9')
         const cur = current(s)
-        const other = s.bots.find((b) => b.id !== s.host.id)
+        const [delegate, other] = s.bots.filter((b) => b.id !== s.host.id).sort((x, y) => x.id - y.id)
         s.host.disconnect()
         await sleep(500)
-        const skip = await api.post('/games/:game/skip-turn', { params: { game: s.gameId }, body: { player_id: other.id } })
-        const excl = await api.post('/games/:game/players/:player/exclude', { params: { game: s.gameId, player: s.host.id }, body: { player_id: other.id } })
-        ctx.observe('H9', `tour de ${cur.id === s.host.id ? 'l\'hôte' : 'un invité'} ; hôte hors ligne`)
-        ctx.check(skip.status === 200 || excl.status === 200, 'H9/D8 hôte hors ligne pendant son tour : un autre joueur peut débloquer la partie',
-            { skip: [skip.status, skip.data?.message], exclude: [excl.status, excl.data?.message] })
+        const early = await exclude(s, s.host, delegate)
+        ctx.check(early.status === 409, 'H9 hôte parti depuis moins de 30 s : personne ne décide encore à sa place', { status: early.status, message: early.data?.message })
+        await sleep(31_000)
+        const notDelegate = await exclude(s, s.host, other)
+        let skip = null
+        if (cur.id === s.host.id) {
+            skip = await api.post('/games/:game/skip-turn', { params: { game: s.gameId }, body: { player_id: delegate.id, expected_reason: 'turn', expected_player_id: s.host.id, expected_action_id: null } })
+        }
+        const excl = await exclude(s, s.host, delegate)
+        ctx.observe('H9', `tour de ${cur.id === s.host.id ? 'l\'hôte' : 'un invité'} ; délégué = plus petit id connecté (${delegate.id})`)
+        ctx.check(notDelegate.status === 409 && (skip === null || skip.status === 200) && excl.status === 200,
+            'H9/D8/QA-04 hôte hors ligne depuis 30 s : le premier joueur connecté (ordre de passage) débloque la partie à sa place',
+            { autre: [notDelegate.status, notDelegate.data?.message], skip: skip && [skip.status, skip.data?.message], exclude: [excl.status, excl.data?.message] })
         await adminEnd(ctx, s.gameId)
         closeAll(s)
     }
 
     // C10 : cible en ligne qui ne répond jamais
-    {
-        const s = await readyGame(ctx, 3, 'c10')
+    const idle = async () => {
+        const s = await readyGame(ctx, 4, 'c10')
         const r = round(s)
         const cur = current(s)
-        const target = s.bots.find((b) => b.id !== cur.id && b.id !== s.host.id) ?? s.bots.find((b) => b.id !== cur.id)
+        const target = s.bots.find((b) => b.id !== cur.id && b.id !== s.host.id)
         await api.post('/games/:game/rounds/:round/question', { params: routes(s, r.id), body: { player_id: cur.id, target_player_id: target.id, question: 'Porte-t-il un chapeau ?' }, expect: 200 })
         await sleep(300)
         const skip = await api.post('/games/:game/skip-turn', { params: { game: s.gameId }, body: { player_id: s.host.id } })
-        const excl = await api.post('/games/:game/players/:player/exclude', { params: { game: s.gameId, player: target.id }, body: { player_id: s.host.id } })
-        ctx.check(skip.status === 200 || excl.status === 200, 'C10 cible connectée mais inactive (ne répond jamais) : l\'hôte a un recours',
-            { skip: [skip.status, skip.data?.message], exclude: [excl.status, excl.data?.message] })
+        const early = await exclude(s, target, s.host)
+        ctx.check(skip.status === 409 && /3 minutes/.test(skip.data?.message ?? '') && early.status === 409 && /dans \d+ min/.test(early.data?.message ?? ''),
+            'C10 cible connectée qui vient d\'être interrogée : pas encore excluable, le message donne le délai restant',
+            { skip: [skip.status, skip.data?.message], exclude: [early.status, early.data?.message] })
+        await sleep(181_000)
+        const excl = await exclude(s, target, s.host)
+        ctx.check(excl.status === 200, 'C10/QA-10 cible connectée mais inactive depuis 3 min : l\'hôte peut l\'exclure', { exclude: [excl.status, excl.data?.message] })
         await adminEnd(ctx, s.gameId)
         closeAll(s)
     }
+
+    // QA-08 : un joueur quitte la partie de lui-même (« Abandonner »)
+    const leaves = async () => {
+        const s = await readyGame(ctx, 5, 'q8')
+        const leaver = s.guests[1]
+        const m = marks([s.host])
+        const out = await exclude(s, leaver, leaver)
+        const [ev] = await everyone([s.host], s.gameCh, 'player.excluded', { since: m }).catch(() => [null])
+        const st = await state(ctx, s.gameId)
+        ctx.check(out.status === 200 && ev?.data?.excluded_by?.id === leaver.id && st.players.find((p) => p.id === leaver.id)?.is_excluded,
+            'QA-08 un joueur quitte la partie lui-même : exclu (binôme éliminé), sans attendre l\'hôte', { status: out.status, message: out.data?.message, excluded_by: ev?.data?.excluded_by })
+        await adminEnd(ctx, s.gameId)
+        closeAll(s)
+    }
+
+    await Promise.all([hostAway(), idle(), leaves()])
 }
 
 // ─── C — courses en partie ───────────────────────────────────────────────────
@@ -549,7 +613,7 @@ export async function attribution(ctx) {
     const problems = []
     let games = 0
     for (const n of [3, 4, 7, 12, 5, 8]) {
-        const s = await setupRoom(ctx, n, `b1n${n}x`, { subscribe: false })
+        const s = await setupRoom(ctx, n, `b1n${n}x`)
         await startGame(ctx, s, { subscribeGame: false })
         const detail = (await api.get('/admin/games/:game', { params: { game: s.gameId }, admin: true, expect: 200 })).data
         games++
@@ -566,6 +630,7 @@ export async function attribution(ctx) {
         if (orphans.length !== n % 2 || orphans.some((b) => b.players.length !== 1)) problems.push(`${n} joueurs : orphelin incorrect`)
         if (detail.binomes.reduce((t, b) => t + b.players.length, 0) !== n) problems.push(`${n} joueurs : joueur sans place`)
         await api.post('/admin/games/:game/end', { params: { game: s.gameId }, admin: true })
+        closeAll(s)
     }
     ctx.check(problems.length === 0, `B1 attribution correcte sur ${games} parties (3 à 12 joueurs) : sans doublon, univers distincts, même niveau, orphelin si impair`, problems)
 
@@ -574,13 +639,14 @@ export async function attribution(ctx) {
     const small = cosmos.filter((c) => c.playable_universe_count > 0).sort((a, b) => a.playable_universe_count - b.playable_universe_count)[0]
     if (small && small.playable_universe_count < 6) {
         const n = Math.min(12, small.playable_universe_count * 2 + 1)
-        const s = await setupRoom(ctx, n, `b2x`, { subscribe: false })
+        const s = await setupRoom(ctx, n, `b2x`)
         const set = await api.patch('/rooms/:room/settings', { params: { room: s.room.id }, body: { player_id: s.host.id, game_mode: 'cosmos', cosmos_id: small.id } })
         for (const b of s.bots) await api.patch('/rooms/:room/ready', { params: { room: s.room.id }, body: { player_id: b.id }, expect: 200 })
         const start = await api.post('/rooms/:room/start', { params: { room: s.room.id }, body: { player_id: s.host.id } })
         if (start.status === 201) ctx.created.games.add(start.data.game_id)
         ctx.check(start.status === 422 && /univers/.test(start.data?.message ?? ''), `B2 cosmos « ${small.name} » (${small.playable_universe_count} univers) pour ${n} joueurs : lancement refusé avec un message clair`,
             { reglage: set.status, start: start.status, message: start.data?.message })
+        closeAll(s)
     } else {
         ctx.observe('B2', 'aucun cosmos assez petit dans la base de test : non joué')
     }

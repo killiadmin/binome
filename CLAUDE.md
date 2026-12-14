@@ -75,6 +75,19 @@ remains. Details in `docs/regles-du-jeu.md`.
   send lock while in flight; `ready` takes the wanted state; `join` lets a returning member back in
   (200, no new `player.joined`); pseudos with invisible characters are refused (`V::pseudo`).
   Audit report and bench: `docs/qa/`, `tests/e2e/qa/`.
+- Absence remedies (QA audit lot 5, no migration): the hub measures absence server-side
+  (`Hub::offline_for`, from the last departure from a presence channel). Host away ≥ 30 s
+  (`common::HOST_GRACE_SECONDS`) → a delegate decides in its place (`common::host_delegate`): in
+  game the first connected seated player by id (= turn order, `play::assert_decider`: skip-turn,
+  exclude), in the lobby with no game running the first connected member by arrival
+  (`rooms::assert_leader`: start, settings, lock, kick of a member away ≥ 30 s; kicking the host
+  hands the title over, `player.kicked.new_host_id`). The host keeps the title and decides again
+  as soon as it is back. `start` refuses (409) while a room member is offline; during the
+  character vote an offline voter can be excluded and the vote settles without them
+  (`game::settle_votes`; a redraw keeps the excluded pair). `exclude` with target = caller is a
+  voluntary leave (front « Abandonner »). A connected player whose awaited action (turn, answer,
+  confirmation) has been pending ≥ 3 min (`play::INACTIVE_SECONDS`) can be excluded. A second
+  `POST /rooms` by the same player within 5 s, while alone in a game-less room, returns that room.
 - Real-time: in-memory hub (`server/src/realtime/`), channels `room.{id}` / `game.{id}`
   (presence, deduplicated per player), `player.{id}` (private), `lobby` (public). Authorization
   at subscribe time (room member / game player or spectator / own `player.{id}`), so losing it

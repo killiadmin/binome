@@ -2088,6 +2088,7 @@
     "$.kicked_by": "object",
     "$.kicked_by.id": "int",
     "$.kicked_by.pseudo": "string",
+    "$.new_host_id": "null",
     "$.player": "object",
     "$.player.id": "int",
     "$.player.pseudo": "string",

@@ -632,7 +632,8 @@ export async function fullGame(ctx, { size = 8, rich = true, redraw = rich } = {
                 await gone
                 const someone = t.alive.find((b) => b !== host && b !== victim)
                 await ctx.refused(409, 'POST', '/games/:game/players/:player/exclude', { params: { game: gameId, player: victim.id }, body: { player_id: someone.id } }, 'exclure sans être l\'hôte')
-                await ctx.refused(409, 'POST', '/games/:game/players/:player/exclude', { params: { game: gameId, player: host.id }, body: { player_id: host.id } }, 'l\'hôte s\'exclut lui-même')
+                // S'exclure soi-même est permis depuis l'audit QA (« Abandonner », QA-08) :
+                // vérifié par tests/e2e/qa/api-probes.mjs (blockers), pas ici où l'hôte doit rester en jeu.
                 const mk = marks(watchers())
                 await api.post('/games/:game/players/:player/exclude', { params: { game: gameId, player: victim.id }, body: { player_id: host.id }, expect: 200 })
                 const [ex] = await everyone(watchers(), gameCh, 'player.excluded', { since: mk })
