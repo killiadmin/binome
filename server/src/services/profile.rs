@@ -31,7 +31,7 @@ use crate::db::Q;
 use crate::error::{AppError, AppResult};
 use crate::http::input::{Input, V};
 use crate::services::common::*;
-use crate::services::{Events, Out};
+use crate::services::{Events, Followup, Out};
 use crate::support::text::ci_key;
 
 pub const PASSWORD_MIN: usize = 6;
@@ -295,7 +295,7 @@ fn session_body(c: &impl Q, env: &Env, p: &Profile, message: &str) -> AppResult<
 /// POST /profile/login — validation : (pseudo, mot de passe saisi ou None).
 pub fn login_input(input: &Input) -> AppResult<(String, Option<String>)> {
     let mut v = V::new(input).messages(PSEUDO_MESSAGES);
-    let pseudo = v.req_str("pseudo", Some(2), Some(20));
+    let pseudo = v.pseudo();
     let password = match input.get("password") {
         Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
         Some(Value::String(_)) | None => None,
@@ -379,7 +379,7 @@ pub fn show(c: &impl Q, env: &Env, token: Option<&str>) -> AppResult<Out> {
 pub fn rename(tx: &Transaction, env: &Env, token: Option<&str>, input: &Input) -> AppResult<Out> {
     let p = require(tx, env, token)?;
     let mut v = V::new(input).messages(PSEUDO_MESSAGES);
-    let new = v.req_str("pseudo", Some(2), Some(20));
+    let new = v.pseudo();
     v.finish()?;
     let new = new.expect("validé");
     if new == p.pseudo {
@@ -448,7 +448,10 @@ pub fn set_password(tx: &Transaction, env: &Env, seen: &Profile, new_hash: Optio
     }
     let p = by_id(tx, seen.id)?.expect("profil");
     let msg = if new_hash.is_some() { "Mot de passe enregistré : ton profil est protégé." } else { "Mot de passe retiré : ton profil est public." };
-    Ok(Out::ok(session_body(tx, env, &p, msg)?))
+    let out = Out::ok(session_body(tx, env, &p, msg)?);
+    // Jetons révoqués : les connexions temps réel ouvertes avec l'ancien sont fermées
+    // (cet appareil se reconnecte avec le nouveau jeton de la réponse)
+    Ok(if new_hash.is_some() { out.followup(Followup::Disconnect { player_id: p.id }) } else { out })
 }
 
 /// POST /profile/password-prompt — la proposition de mot de passe a été vue.
@@ -537,7 +540,7 @@ pub fn erase_self(tx: &Transaction, env: &Env, seen: &Profile) -> AppResult<Out>
     }
     let mut events = vec![];
     anonymize(tx, env, &p, &mut events)?;
-    Ok(Out::message("Ton profil a été supprimé.").with(events))
+    Ok(Out::message("Ton profil a été supprimé.").with(events).followup(Followup::Disconnect { player_id: p.id }))
 }
 
 /// Profils sans activité depuis [`INACTIVE_DAYS`] jours, à anonymiser : ni le
@@ -791,6 +794,31 @@ mod tests {
             assert!(by_id(&tx, 1)?.is_none() && by_id(&tx, 7)?.is_none(), "sans partie : lignes supprimées");
             assert_eq!(tx.one::<i64>("SELECT COUNT(*) FROM players", [])?, 5);
             assert!(inactive(&tx, &env)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// QA-15 : poser un mot de passe révoque les jetons ET ferme les connexions
+    /// temps réel du joueur ; le retirer ne révoque rien.
+    #[test]
+    fn setting_a_password_closes_open_connections() {
+        let dir = std::env::temp_dir().join(format!("binome-profile-revoke-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::Db::open(&dir.join("t.sqlite")).unwrap();
+        let env = Env { prefix: String::new(), hub: crate::realtime::hub::Hub::new(), profile_secret: Arc::new(b"s".to_vec()), admin_pseudo: None };
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            tx.execute("INSERT INTO players (id, pseudo) VALUES (5, 'Eve')", [])?;
+            let seen = by_id(&tx, 5)?.expect("profil");
+            let old = token(&env, &seen);
+            let set = set_password(&tx, &env, &seen, Some("empreinte"))?;
+            assert!(matches!(set.followups.as_slice(), [Followup::Disconnect { player_id: 5 }]));
+            assert!(authenticate(&tx, &env, Some(&old))?.is_none(), "ancien jeton révoqué");
+            let seen = by_id(&tx, 5)?.expect("profil");
+            assert!(set_password(&tx, &env, &seen, None)?.followups.is_empty(), "retrait : jeton inchangé, rien à fermer");
             Ok(())
         })
         .unwrap();

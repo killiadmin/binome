@@ -210,7 +210,7 @@ onMounted(loadGames)
           <div class="game-meta">
             <span><i class="fa-solid fa-users"></i> {{ game.players_count }}</span>
             <span><i class="fa-solid fa-user-group"></i> {{ game.binomes_discovered_count }}/{{ game.binomes_count }} découverts</span>
-            <span><i class="fa-solid fa-hourglass-half"></i> {{ game.rounds_count }} rounds</span>
+            <span><i class="fa-solid fa-hourglass-half"></i> {{ game.rounds_count }} round{{ game.rounds_count > 1 ? 's' : '' }}</span>
             <span><i class="fa-solid fa-clock"></i> {{ fmtDate(game.created_at) }}</span>
           </div>
           <div class="game-actions">

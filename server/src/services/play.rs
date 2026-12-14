@@ -25,6 +25,9 @@ use crate::support::text::squish_ascii;
 pub const CARD_DRAW_SECONDS: i64 = 30;
 /// Durée d'affichage du mot montré (CardWordShared::REVEAL_SECONDS).
 pub const REVEAL_SECONDS: i64 = 5;
+/// Un joueur connecté que la partie attend depuis ce délai (téléphone posé, page
+/// ouverte) peut être exclu par l'hôte (audit QA-10).
+pub const INACTIVE_SECONDS: i64 = 180;
 
 // ─── Modèles « à la Eloquent » (réponses brutes de quelques routes) ──────────
 
@@ -110,10 +113,17 @@ fn alive_ordered(c: &impl Q, game_id: i64) -> AppResult<Vec<Seat>> {
     Ok(s)
 }
 
-fn validate_turn(g: &Game, r: &Round, player_id: i64) -> AppResult<()> {
+/// Partie close (fin normale, exclusion, arrêt par l'administrateur) : plus
+/// rien ne compte, pas même une réponse ou une confirmation restée en attente.
+fn assert_in_progress(g: &Game) -> AppResult<()> {
     if !g.in_progress() {
         return Err(AppError::rule("La partie est terminée."));
     }
+    Ok(())
+}
+
+fn validate_turn(g: &Game, r: &Round, player_id: i64) -> AppResult<()> {
+    assert_in_progress(g)?;
     if r.current_player_id != player_id {
         return Err(AppError::rule("Ce n'est pas ton tour de jouer."));
     }
@@ -246,10 +256,18 @@ pub fn winners(seated: Vec<Seat>) -> Option<Vec<Seat>> {
 
 /// Clôt la partie : stats enregistrées, rounds fermés, `game.ended` (tout est révélé).
 /// `by_admin` : arrêt décidé depuis l'administration (aucun gagnant, migration 11).
+/// Une partie ne se termine qu'une fois : sur une partie déjà close, rien ne
+/// change (ni résultat, ni statistiques, ni mention « arrêtée par l'admin »).
 pub(crate) fn end_game(tx: &Transaction, game_id: i64, winners: &[Seat], by_admin: bool, events: &mut Events) -> AppResult<()> {
     let now = now_db();
     let stamp = by_admin.then_some(&now);
-    tx.run("UPDATE games SET status = 'finished', ended_by_admin_at = ?1, updated_at = ?2 WHERE id = ?3", (stamp, &now, game_id))?;
+    let ended = tx.run(
+        "UPDATE games SET status = 'finished', ended_by_admin_at = ?1, updated_at = ?2 WHERE id = ?3 AND status = 'in_progress'",
+        (stamp, &now, game_id),
+    )?;
+    if ended == 0 {
+        return Ok(());
+    }
     tx.run("UPDATE rounds SET is_finished = 1, updated_at = ?1 WHERE game_id = ?2 AND is_finished = 0", (&now, game_id))?;
     let winner_ids: Vec<i64> = winners.iter().map(|w| w.player_id).collect();
     let mut stats = score::compute_and_store(tx, game_id, &winner_ids)?;
@@ -424,7 +442,7 @@ fn asker_target(c: &impl Q, a: &Action) -> AppResult<(Player, Player)> {
 
 /// POST …/actions/{action}/answer
 pub fn answer(tx: &Transaction, game_id: i64, round_id: i64, action_id: i64, input: &Input) -> AppResult<Out> {
-    let (_, r, a) = scoped(tx, game_id, round_id, Some(action_id))?;
+    let (g, r, a) = scoped(tx, game_id, round_id, Some(action_id))?;
     let a = a.expect("action");
     let mut v = V::new(input);
     let pid = v.player(tx, "player_id")?;
@@ -432,6 +450,7 @@ pub fn answer(tx: &Transaction, game_id: i64, round_id: i64, action_id: i64, inp
     v.in_list("answer", value.as_ref(), &["yes", "no", "dont_know"]);
     v.finish()?;
     let (pid, value) = (pid.expect("validé"), value.expect("validé"));
+    assert_in_progress(&g)?;
 
     if a.target_player_id != Some(pid) {
         return Err(AppError::rule("Tu n'es pas le joueur ciblé par cette question."));
@@ -641,13 +660,16 @@ fn resolve_accusation(tx: &Transaction, a: &Action, correct: bool, events: &mut 
 
 /// POST …/actions/{action}/confirm
 pub fn confirm(tx: &Transaction, game_id: i64, round_id: i64, action_id: i64, input: &Input) -> AppResult<Out> {
-    let (_, _, a) = scoped(tx, game_id, round_id, Some(action_id))?;
+    let (g, _, a) = scoped(tx, game_id, round_id, Some(action_id))?;
     let a = a.expect("action");
     let mut v = V::new(input);
     let pid = v.player(tx, "player_id")?;
     let confirmed = v.req_bool("confirmed");
     v.finish()?;
     let (pid, confirmed) = (pid.expect("validé"), confirmed.expect("validé"));
+    // Une exclusion ou l'administrateur a pu clore la partie pendant l'attente :
+    // la confirmation ne doit ni éliminer ni rejouer la fin.
+    assert_in_progress(&g)?;
 
     if a.target_player_id != Some(pid) {
         return Err(AppError::rule("Tu n'es pas le joueur accusé."));
@@ -665,28 +687,50 @@ pub fn confirm(tx: &Transaction, game_id: i64, round_id: i64, action_id: i64, in
     .with(events))
 }
 
-// ─── Joueur déconnecté : l'hôte décide ──────────────────────────────────────
-
-fn assert_host_of_running_game(c: &impl Q, g: &Game, player_id: i64, not_host: &str) -> AppResult<Room> {
-    if !g.in_progress() {
-        return Err(AppError::rule("La partie n'est pas en cours."));
-    }
-    if g.voting() {
-        return Err(AppError::rule("Les joueurs choisissent encore leurs personnages."));
-    }
-    let room = game_room(c, g)?;
-    match room {
-        Some(r) if r.created_by == player_id => Ok(r),
-        _ => Err(AppError::rule(not_host)),
-    }
-}
+// ─── Joueur déconnecté ou inactif : l'hôte (ou son délégué) décide ──────────
 
 const NOT_HOST: &str = "Seul l'hôte peut décider pour un joueur déconnecté.";
 
+fn assert_running(g: &Game) -> AppResult<()> {
+    if !g.in_progress() {
+        return Err(AppError::rule("La partie n'est pas en cours."));
+    }
+    Ok(())
+}
+
+/// Seul l'hôte du salon décide pour un joueur absent ; s'il est lui-même absent de
+/// `game.{id}` depuis HOST_GRACE_SECONDS, le premier joueur connecté (non exclu,
+/// dans l'ordre de passage) décide à sa place (audit QA-04).
+fn assert_decider(c: &impl Q, env: &Env, g: &Game, player_id: i64) -> AppResult<()> {
+    let host = game_room(c, g)?.map(|r| r.created_by);
+    if host == Some(player_id) {
+        return Ok(());
+    }
+    let mut candidates: Vec<i64> = seats(c, g.id)?.into_iter().filter(|s| !s.is_excluded).map(|s| s.player_id).collect();
+    candidates.sort_unstable();
+    match host_delegate(env, &game_channel(g.id), host, &candidates) {
+        Some(d) if d == player_id => Ok(()),
+        Some(d) => Err(AppError::rule(format!(
+            "L'hôte est absent : c'est {} qui décide à sa place.",
+            player_or_404(c, d)?.pseudo
+        ))),
+        None => Err(AppError::rule(NOT_HOST)),
+    }
+}
+
 /// Présence en mémoire : le joueur doit être hors ligne.
+/// Le joueur est hors ligne depuis au moins [`AFK_GRACE_SECONDS`] (O7).
 fn assert_offline(env: &Env, game_id: i64, p: &Player) -> AppResult<()> {
-    if env.hub.is_online(&game_channel(game_id), p.id) {
+    let Some(away) = env.hub.offline_for(&game_channel(game_id), p.id) else {
         return Err(AppError::rule(format!("{} est de nouveau connecté : laisse-lui le temps de jouer.", p.pseudo)));
+    };
+    let away = away.as_secs();
+    if away < AFK_GRACE_SECONDS {
+        return Err(AppError::rule(format!(
+            "{} vient de se déconnecter : attends encore {} s, il revient peut-être.",
+            p.pseudo,
+            AFK_GRACE_SECONDS - away
+        )));
     }
     Ok(())
 }
@@ -720,20 +764,46 @@ fn find_blocker(c: &impl Q, r: &Round) -> AppResult<(Player, &'static str, Optio
 }
 
 /// POST /games/{game}/skip-turn — hôte
+///
+/// `expected_reason` / `expected_player_id` / `expected_action_id` (facultatifs,
+/// envoyés par le front) : le blocage que l'hôte voyait en cliquant. S'il a
+/// changé entre-temps (l'accusé vient de confirmer, le tour est passé à
+/// quelqu'un d'autre…), refus : sinon le passage frapperait le blocage suivant
+/// et le tour avancerait deux fois.
 pub fn skip_turn(tx: &Transaction, env: &Env, game_id: i64, input: &Input) -> AppResult<Out> {
     let g = game_or_404(tx, game_id)?;
     let mut v = V::new(input);
     let pid = v.player(tx, "player_id")?;
+    let expected_reason = v.opt_str("expected_reason", None, None);
+    v.in_list("expected_reason", expected_reason.as_ref(), &["turn", "answer", "accusation", "draw"]);
+    let expected_player = v.opt_int("expected_player_id");
+    let expected_action = v.opt_int("expected_action_id");
     v.finish()?;
     let host = player_or_404(tx, pid.expect("validé"))?;
-    assert_host_of_running_game(tx, &g, host.id, NOT_HOST)?;
+    assert_running(&g)?;
+    if g.voting() {
+        return Err(AppError::rule("Les joueurs choisissent encore leurs personnages."));
+    }
+    assert_decider(tx, env, &g, host.id)?;
     let r = current_round(tx, g.id)?.ok_or_else(|| AppError::rule("Aucun tour en cours."))?;
     let (blocker, reason, pending) = find_blocker(tx, &r)?;
+    if let Some(expected) = &expected_reason {
+        let seen = (expected.as_str(), expected_player, expected_action);
+        if seen != (reason, Some(blocker.id), pending.as_ref().map(|a| a.id)) {
+            return Err(AppError::rule("La partie a changé entre-temps : vérifie qui elle attend avant de passer un tour."));
+        }
+    }
     if reason == "answer" {
-        return Err(AppError::rule(format!(
-            "{} doit répondre à la question : attends son retour, ou exclus-le de la partie.",
-            blocker.pseudo
-        )));
+        // Une question attend toujours sa réponse : seul recours, l'exclusion
+        return Err(AppError::rule(if env.hub.is_online(&game_channel(g.id), blocker.id) {
+            format!(
+                "{} doit répondre à la question : laisse-lui le temps. S'il ne répond toujours pas, tu pourras l'exclure après {} minutes d'attente.",
+                blocker.pseudo,
+                INACTIVE_SECONDS / 60
+            )
+        } else {
+            format!("{} doit répondre à la question : attends son retour, ou exclus-le de la partie.", blocker.pseudo)
+        }));
     }
     if blocker.id == host.id {
         return Err(AppError::rule("C'est à toi de jouer : tu ne peux pas passer ton propre tour."));
@@ -770,7 +840,14 @@ pub fn correct_answer(tx: &Transaction, game_id: i64, action_id: i64, input: &In
     v.finish()?;
     let (host, value) = (player_or_404(tx, pid.expect("validé"))?, value.expect("validé"));
 
-    assert_host_of_running_game(tx, &g, host.id, "Seul l'hôte peut corriger une réponse.")?;
+    // Hôte seulement : corriger une réponse ne débloque rien, pas de délégation
+    assert_running(&g)?;
+    if g.voting() {
+        return Err(AppError::rule("Les joueurs choisissent encore leurs personnages."));
+    }
+    if game_room(tx, &g)?.map(|r| r.created_by) != Some(host.id) {
+        return Err(AppError::rule("Seul l'hôte peut corriger une réponse."));
+    }
     if round(tx, a.round_id)?.map(|r| r.game_id) != Some(g.id) {
         return Err(AppError::rule("Cette question n'appartient pas à la partie."));
     }
@@ -812,7 +889,53 @@ pub fn correct_answer(tx: &Transaction, game_id: i64, action_id: i64, input: &In
     Ok(Out::ok(respond(&a)).event(event))
 }
 
-/// POST /games/{game}/players/{player}/exclude — hôte : l'exclu et son binôme sont éliminés.
+/// Un joueur hors ligne peut être exclu après AFK_GRACE_SECONDS (mesurées par le
+/// serveur, O7). Connecté, seulement
+/// s'il est celui que la partie attend, depuis INACTIVE_SECONDS (audit QA-10) ;
+/// jamais pendant le vote des personnages.
+fn assert_excludable(c: &impl Q, env: &Env, g: &Game, target: &Player) -> AppResult<()> {
+    if !env.hub.is_online(&game_channel(g.id), target.id) {
+        return assert_offline(env, g.id, target);
+    }
+    let online = || AppError::rule(format!("{} est de nouveau connecté : laisse-lui le temps de jouer.", target.pseudo));
+    if g.voting() {
+        return Err(online());
+    }
+    let Some(r) = current_round(c, g.id)? else { return Err(online()) };
+    let Ok((blocker, reason, pending)) = find_blocker(c, &r) else { return Err(online()) };
+    if blocker.id != target.id {
+        return Err(online());
+    }
+    // Depuis quand la partie l'attend : sa question / accusation en attente, ou
+    // le début de son tour (dernier mouvement du round)
+    let since: Option<String> = match (reason, &pending) {
+        ("answer" | "accusation", Some(a)) => a.created_at.clone(),
+        _ => c.one(
+            "SELECT MAX(t) FROM (SELECT COALESCE(updated_at, created_at) AS t FROM rounds WHERE id = ?1
+                                 UNION ALL SELECT updated_at FROM actions WHERE round_id = ?1)",
+            [r.id],
+        )?,
+    };
+    // Date inconnue (lignes anciennes) : rien ne permet d'attendre, on n'attend pas
+    let idle = since.as_deref().and_then(clock::parse).map_or(INACTIVE_SECONDS, |t| (clock::now() - t).whole_seconds());
+    if idle < INACTIVE_SECONDS {
+        let left = INACTIVE_SECONDS - idle;
+        return Err(AppError::rule(format!(
+            "{} est connecté : s'il ne joue toujours pas, tu pourras l'exclure dans {} min {:02} s.",
+            target.pseudo,
+            left / 60,
+            left % 60
+        )));
+    }
+    Ok(())
+}
+
+/// POST /games/{game}/players/{player}/exclude — l'exclu et son binôme sont éliminés.
+///
+/// - L'hôte (ou son délégué) exclut un joueur absent, ou connecté mais inactif
+///   (voir `assert_excludable`), y compris pendant le vote des personnages.
+/// - Un joueur s'exclut lui-même (`player` = soi, audit QA-08) : il quitte la
+///   partie, à tout moment, avec les mêmes conséquences.
 pub fn exclude(tx: &Transaction, env: &Env, game_id: i64, target_id: i64, input: &Input) -> AppResult<Out> {
     let g = game_or_404(tx, game_id)?;
     let target = player_or_404(tx, target_id)?;
@@ -820,19 +943,30 @@ pub fn exclude(tx: &Transaction, env: &Env, game_id: i64, target_id: i64, input:
     let pid = v.player(tx, "player_id")?;
     v.finish()?;
     let host = player_or_404(tx, pid.expect("validé"))?;
+    let voluntary = target.id == host.id;
 
-    assert_host_of_running_game(tx, &g, host.id, NOT_HOST)?;
-    if target.id == host.id {
-        return Err(AppError::rule("Tu ne peux pas t'exclure toi-même."));
+    assert_running(&g)?;
+    if !voluntary {
+        assert_decider(tx, env, &g, host.id)?;
     }
     let seated = seats(tx, g.id)?;
     let Some(seat) = seated.iter().find(|s| s.player_id == target.id) else {
-        return Err(AppError::rule(format!("{} ne joue pas dans cette partie.", target.pseudo)));
+        return Err(AppError::rule(if voluntary {
+            "Tu ne joues pas dans cette partie.".to_string()
+        } else {
+            format!("{} ne joue pas dans cette partie.", target.pseudo)
+        }));
     };
     if seat.is_eliminated {
-        return Err(AppError::rule(format!("{} est déjà éliminé.", target.pseudo)));
+        return Err(AppError::rule(if voluntary {
+            "Tu es déjà éliminé : la partie ne t'attend plus.".to_string()
+        } else {
+            format!("{} est déjà éliminé.", target.pseudo)
+        }));
     }
-    assert_offline(env, g.id, &target)?;
+    if !voluntary {
+        assert_excludable(tx, env, &g, &target)?;
+    }
     let partner = seated.iter().find(|s| s.binome_id == seat.binome_id && s.player_id != target.id && !s.is_eliminated);
 
     let r = current_round(tx, g.id)?;
@@ -866,6 +1000,12 @@ pub fn exclude(tx: &Transaction, env: &Env, game_id: i64, target_id: i64, input:
     }
     if let Some(a) = &cancelled {
         tx.run("DELETE FROM actions WHERE id = ?1", [a.id])?;
+        if !advance {
+            // Son auteur rejoue : son tour repart de maintenant (délai d'inactivité)
+            if let Some(r) = &r {
+                tx.run("UPDATE rounds SET updated_at = ?1 WHERE id = ?2", (&now, r.id))?;
+            }
+        }
     }
 
     let partner_player = partner.map(|p| Player { id: p.player_id, pseudo: p.pseudo.clone() });
@@ -881,15 +1021,20 @@ pub fn exclude(tx: &Transaction, env: &Env, game_id: i64, target_id: i64, input:
     )];
     if let Some(winners) = check_game_over(tx, g.id)? {
         end_game(tx, g.id, &winners, false, &mut events)?;
+    } else if g.voting() {
+        // L'exclu était peut-être le dernier vote attendu
+        crate::services::game::settle_votes(tx, &g, &mut events)?;
     } else if advance {
         if let Some(r) = &r {
             let fresh = round(tx, r.id)?.expect("round");
             advance_round(tx, &fresh, Some(fresh.current_player_id), &mut events)?;
         }
     }
-    let msg = match &partner_player {
-        Some(p) => format!("{} est exclu, son binôme {} est éliminé.", target.pseudo, p.pseudo),
-        None => format!("{} est exclu.", target.pseudo),
+    let msg = match (&partner_player, voluntary) {
+        (Some(p), true) => format!("Tu as quitté la partie : ton binôme {} est éliminé avec toi.", p.pseudo),
+        (None, true) => "Tu as quitté la partie.".to_string(),
+        (Some(p), false) => format!("{} est exclu, son binôme {} est éliminé.", target.pseudo, p.pseudo),
+        (None, false) => format!("{} est exclu.", target.pseudo),
     };
     Ok(Out::message(&msg).with(events))
 }
@@ -937,5 +1082,359 @@ mod tests {
         assert_eq!(over(vec![seat(1, 1, true), seat(1, 2, true), seat(3, 5, false)]), Some(vec![5]));
         // Aucune équipe intacte, un seul rescapé : il gagne seul
         assert_eq!(over(vec![seat(1, 1, false), seat(1, 2, true), seat(2, 3, true), seat(2, 4, true)]), Some(vec![1]));
+    }
+
+    // ─── Partie en base (audit QA : QA-03 fin de partie, QA-05 passage de tour) ──
+
+    use crate::http::input::Caller;
+    use axum::http::StatusCode;
+    use std::sync::Arc;
+
+    /// Partie de 4 en cours, vote terminé : binômes {1 (hôte), 2} et {3, 4} ;
+    /// round 1 au tour de 2. Personne n'est connecté (hub vide).
+    fn table(tag: &str) -> (std::path::PathBuf, crate::db::Db, Env) {
+        let dir = std::env::temp_dir().join(format!("binome-play-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = crate::db::Db::open(&dir.join("t.sqlite")).unwrap();
+        db.with_writer(|c| {
+            c.execute_batch(
+                "INSERT INTO universes (id, name, slug) VALUES (1, 'U1', 'u1'), (2, 'U2', 'u2');
+                 INSERT INTO characters (id, universe_id, name, slug, forbidden_words) VALUES
+                   (1, 1, 'Alpha', 'alpha', '[]'), (2, 1, 'Beta', 'beta', '[]'), (3, 2, 'Gamma', 'gamma', '[]'), (4, 2, 'Delta', 'delta', '[]');
+                 INSERT INTO players (id, pseudo) VALUES (1, 'Hote'), (2, 'Bea'), (3, 'Cid'), (4, 'Dan');
+                 INSERT INTO rooms (id, code, created_by) VALUES (7, 'ABCDEF', 1);
+                 INSERT INTO games (id, room_id, status, characters_confirmed_at) VALUES (50, 7, 'in_progress', '2026-12-13 10:00:00');
+                 INSERT INTO binomes (id, game_id, universe_id) VALUES (1, 50, 1), (2, 50, 2);
+                 INSERT INTO binome_player (binome_id, player_id, character_id) VALUES (1, 1, 1), (1, 2, 2), (2, 3, 3), (2, 4, 4);
+                 INSERT INTO rounds (id, game_id, number, current_player_id) VALUES (60, 50, 1, 2);",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        let env = Env { prefix: String::new(), hub: crate::realtime::hub::Hub::new(), profile_secret: Arc::new(b"s".to_vec()), admin_pseudo: None };
+        (dir, db, env)
+    }
+
+    /// Requête faite par `caller` (jeton valide de ce joueur).
+    fn by(caller: i64, body: Value) -> Input {
+        Input(body.as_object().expect("objet").clone(), Caller::Player(caller))
+    }
+
+    fn refused(r: AppResult<Out>) -> String {
+        match r {
+            Err(AppError::Status(code, msg)) if code == StatusCode::CONFLICT => msg,
+            Err(e) => panic!("409 attendu, obtenu {e:?}"),
+            Ok(_) => panic!("409 attendu, requête acceptée"),
+        }
+    }
+
+    /// QA-03 : une fois la partie close, réponse et confirmation restées en
+    /// attente sont refusées, et une seconde fin ne change rien.
+    #[test]
+    fn nothing_moves_after_the_end() {
+        let (dir, db, _) = table("fin");
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            tx.execute_batch(
+                "INSERT INTO actions (id, round_id, player_id, target_player_id, type, content, character_name, is_valid) VALUES
+                   (70, 60, 2, 3, 'accusation', 'Gamma', 'Gamma', 1),
+                   (71, 60, 2, 4, 'question', 'Est-ce un humain ?', NULL, 1);",
+            )?;
+            let stats = || tx.one::<i64>("SELECT COUNT(*) FROM game_stats WHERE game_id = 50", []);
+            let mut events = vec![];
+            end_game(&tx, 50, &[], true, &mut events)?;
+            assert_eq!((events.len(), stats()?), (1, 4), "arrêt par l'admin : game.ended, 4 lignes de score");
+
+            assert!(refused(confirm(&tx, 50, 60, 70, &by(3, json!({ "player_id": 3, "confirmed": true })))).contains("terminée"));
+            assert!(refused(answer(&tx, 50, 60, 71, &by(4, json!({ "player_id": 4, "answer": "yes" })))).contains("terminée"));
+            assert_eq!(tx.one::<i64>("SELECT is_eliminated FROM binome_player WHERE player_id = 3", [])?, 0);
+            assert_eq!(tx.one::<Option<String>>("SELECT answer FROM actions WHERE id = 71", [])?, None);
+
+            // Seconde fin par un autre chemin (gagnants désignés) : ignorée
+            let winners: Vec<Seat> = seats(&tx, 50)?.into_iter().filter(|s| s.binome_id == 1).collect();
+            let mut again = vec![];
+            end_game(&tx, 50, &winners, false, &mut again)?;
+            assert!(again.is_empty(), "aucun second game.ended");
+            assert_eq!(stats()?, 4, "aucune ligne de score en double");
+            assert!(tx.one::<Option<String>>("SELECT ended_by_admin_at FROM games WHERE id = 50", [])?.is_some(), "toujours « arrêtée »");
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// QA-05 : l'hôte passe le tour de l'accusé déconnecté pendant que celui-ci,
+    /// revenu, nie l'accusation. Le passage visait l'accusation : il ne doit pas
+    /// frapper le tour suivant (celui de l'accusé lui-même).
+    #[test]
+    fn skip_turn_checks_what_the_host_saw() {
+        let (dir, db, env) = table("passe");
+        env.hub.age(Duration::from_secs(31)); // tous hors ligne depuis plus de 30 s (O7)
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "INSERT INTO actions (id, round_id, player_id, target_player_id, type, content, character_name, is_valid) VALUES (70, 60, 2, 3, 'accusation', 'Delta', 'Delta', 1)",
+                [],
+            )?;
+            let turn = || tx.one::<i64>("SELECT current_player_id FROM rounds WHERE id = 60", []);
+            let seen_accusation = json!({ "player_id": 1, "expected_reason": "accusation", "expected_player_id": 3, "expected_action_id": 70 });
+
+            // L'accusé nie : le tour passe à lui (3)
+            confirm(&tx, 50, 60, 70, &by(3, json!({ "player_id": 3, "confirmed": false })))?;
+            assert_eq!(turn()?, 3);
+
+            // Le passage de l'hôte arrive ensuite : refusé, le tour de 3 n'est pas sauté
+            assert!(refused(skip_turn(&tx, &env, 50, &by(1, seen_accusation))).contains("a changé"));
+            assert_eq!(turn()?, 3);
+
+            // Ce que l'hôte voit maintenant (3 doit jouer, hors ligne) : accepté
+            let seen_turn = json!({ "player_id": 1, "expected_reason": "turn", "expected_player_id": 3, "expected_action_id": null });
+            skip_turn(&tx, &env, 50, &by(1, seen_turn))?;
+            assert_eq!(turn()?, 4);
+
+            // Ancien front (sans blocage attendu) : comportement d'avant, accepté
+            skip_turn(&tx, &env, 50, &by(1, json!({ "player_id": 1 })))?;
+            assert_eq!(tx.one::<i64>("SELECT COUNT(*) FROM rounds WHERE game_id = 50", [])?, 2, "round suivant ouvert");
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ─── Lot 5 : recours en cas d'absence (QA-02, QA-04, QA-08, QA-10) ──────────
+
+    use crate::realtime::hub::{Member, Outgoing};
+    use std::time::Duration;
+    use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
+
+    /// Connecte ces joueurs au canal de présence (garder les récepteurs en vie).
+    fn online(env: &Env, channel: &str, ids: &[i64]) -> Vec<UnboundedReceiver<Outgoing>> {
+        ids.iter()
+            .map(|&id| {
+                let (out, rx) = unbounded_channel();
+                let conn = env.hub.register(Some(id), out);
+                env.hub.subscribe(conn, channel, Some(Member { id, pseudo: format!("p{id}") }));
+                rx
+            })
+            .collect()
+    }
+
+    fn names(out: &Out) -> Vec<&'static str> {
+        out.events.iter().map(|e| e.name).collect()
+    }
+
+    /// QA-08 : « Abandonner » = le joueur s'exclut lui-même, sans l'hôte ni délai,
+    /// avec les conséquences d'une exclusion (ici la fin de la partie).
+    #[test]
+    fn a_player_can_leave_the_game() {
+        let (dir, db, env) = table("abandon");
+        let _rx = online(&env, "game.50", &[1, 2, 3, 4]);
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            let out = exclude(&tx, &env, 50, 3, &by(3, json!({ "player_id": 3 })))?;
+            assert_eq!(out.body["message"], "Tu as quitté la partie : ton binôme Dan est éliminé avec toi.");
+            assert_eq!(names(&out), ["player.excluded", "game.ended"]);
+            assert_eq!(out.events[0].data["excluded_by"]["id"], 3);
+            assert_eq!(tx.one::<i64>("SELECT is_excluded FROM binome_player WHERE player_id = 3", [])?, 1);
+            assert_eq!(tx.one::<String>("SELECT status FROM games WHERE id = 50", [])?, "finished");
+            // Une seconde fois (double clic, autre onglet) : rien ne bouge
+            assert!(refused(exclude(&tx, &env, 50, 3, &by(3, json!({ "player_id": 3 })))).contains("n'est pas en cours"));
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// QA-04 : l'hôte absent depuis 30 s, le premier joueur connecté (ordre de
+    /// passage) décide à sa place ; plus personne dès que l'hôte revient.
+    #[test]
+    fn the_delegate_decides_when_the_host_is_away() {
+        let (dir, db, env) = table("delegue");
+        let _rx = online(&env, "game.50", &[2, 3]);
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            tx.execute("UPDATE rounds SET current_player_id = 4 WHERE id = 60", [])?;
+            let skip = |who: i64| skip_turn(&tx, &env, 50, &by(who, json!({ "player_id": who })));
+            // L'hôte vient de partir : personne ne décide encore
+            assert!(refused(skip(2)).contains("Seul l'hôte"));
+            env.hub.age(Duration::from_secs(31));
+            // Bea (2) est la déléguée ; Cid (3), connecté lui aussi, ne l'est pas
+            assert!(refused(skip(3)).contains("c'est Bea qui décide"));
+            skip(2)?;
+            assert_eq!(tx.one::<i64>("SELECT COUNT(*) FROM rounds WHERE game_id = 50", [])?, 2, "tour de Dan passé, round suivant");
+            // L'hôte revient : il reprend la main
+            let _host = online(&env, "game.50", &[1]);
+            assert!(refused(exclude(&tx, &env, 50, 4, &by(2, json!({ "player_id": 2 })))).contains("Seul l'hôte"));
+            exclude(&tx, &env, 50, 4, &by(1, json!({ "player_id": 1 })))?;
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// QA-10 : un joueur connecté que la partie attend depuis 3 min peut être
+    /// exclu ; pas avant, et jamais un joueur connecté qu'elle n'attend pas.
+    #[test]
+    fn an_idle_player_can_be_excluded_after_three_minutes() {
+        let (dir, db, env) = table("inactif");
+        let _rx = online(&env, "game.50", &[1, 2, 3, 4]);
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            tx.execute(
+                "INSERT INTO actions (id, round_id, player_id, target_player_id, type, content, is_valid, created_at, updated_at)
+                 VALUES (70, 60, 2, 3, 'question', 'Est-ce un humain ?', 1, ?1, ?1)",
+                [clock::in_seconds_db(-60)],
+            )?;
+            let host = |target: i64| exclude(&tx, &env, 50, target, &by(1, json!({ "player_id": 1 })));
+            assert!(refused(host(4)).contains("de nouveau connecté"), "Dan n'est pas attendu");
+            let early = refused(host(3));
+            assert!(early.contains("dans 2 min 00 s") || early.contains("dans 1 min 59 s"), "{early}");
+            // « Passer » renvoie vers l'exclusion, avec le bon délai
+            let skip = refused(skip_turn(&tx, &env, 50, &by(1, json!({ "player_id": 1 }))));
+            assert!(skip.contains("après 3 minutes"), "{skip}");
+            tx.execute("UPDATE actions SET created_at = ?1 WHERE id = 70", [clock::in_seconds_db(-INACTIVE_SECONDS - 5)])?;
+            let out = host(3)?;
+            assert_eq!(out.events[0].name, "player.excluded");
+            assert_eq!(out.events[0].data["cancelled_action_id"], 70);
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Partie de 5 au vote des personnages : binômes {1 (hôte), 2} (univers 1),
+    /// {3, 4} (univers 2), orphelin 5 (univers 3). Univers 4 libre pour un retirage.
+    fn vote_table(tag: &str) -> (std::path::PathBuf, crate::db::Db, Env) {
+        let (dir, db, env) = table(tag);
+        db.with_writer(|c| {
+            c.execute_batch(
+                "DELETE FROM rounds; DELETE FROM binomes;
+                 UPDATE characters SET verif_manual = 1;
+                 INSERT INTO universes (id, name, slug) VALUES (3, 'U3', 'u3'), (4, 'U4', 'u4');
+                 INSERT INTO characters (id, universe_id, name, slug, forbidden_words, verif_manual) VALUES
+                   (5, 3, 'Eta', 'eta', '[]', 1), (6, 3, 'Theta', 'theta', '[]', 1),
+                   (7, 4, 'Iota', 'iota', '[]', 1), (8, 4, 'Kappa', 'kappa', '[]', 1);
+                 INSERT INTO players (id, pseudo) VALUES (5, 'Eve');
+                 UPDATE games SET characters_confirmed_at = NULL, draw_number = 1 WHERE id = 50;
+                 INSERT INTO binomes (id, game_id, universe_id, is_orphan) VALUES (1, 50, 1, 0), (2, 50, 2, 0), (3, 50, 3, 1);
+                 INSERT INTO binome_player (binome_id, player_id, character_id) VALUES (1, 1, 1), (1, 2, 2), (2, 3, 3), (2, 4, 4), (3, 5, 5);",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        (dir, db, env)
+    }
+
+    /// QA-02 : pendant le vote, l'hôte exclut un joueur hors ligne ; s'il était le
+    /// dernier vote attendu, le vote se conclut et le premier round commence.
+    #[test]
+    fn excluding_the_last_voter_closes_the_vote() {
+        let (dir, db, env) = vote_table("vote");
+        let _rx = online(&env, "game.50", &[1, 2, 3, 4]);
+        env.hub.age(Duration::from_secs(31)); // Eve (5) hors ligne depuis plus de 30 s
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            tx.execute("UPDATE binome_player SET character_vote = 'accepted' WHERE player_id IN (1, 2, 3, 4)", [])?;
+            // Passer le tour reste impossible pendant le vote ; exclure un connecté aussi
+            assert!(refused(skip_turn(&tx, &env, 50, &by(1, json!({ "player_id": 1 })))).contains("choisissent encore"));
+            assert!(refused(exclude(&tx, &env, 50, 4, &by(1, json!({ "player_id": 1 })))).contains("de nouveau connecté"));
+            let out = exclude(&tx, &env, 50, 5, &by(1, json!({ "player_id": 1 })))?;
+            assert_eq!(names(&out), ["player.excluded", "round.started", "character.vote.cast"]);
+            assert!(tx.one::<Option<String>>("SELECT characters_confirmed_at FROM games WHERE id = 50", [])?.is_some());
+            assert_eq!(tx.one::<i64>("SELECT current_player_id FROM rounds WHERE game_id = 50", [])?, 1);
+            // L'exclu revenu ne peut plus voter
+            let vote = crate::services::game::vote_character(&tx, &env, 50, &by(5, json!({ "player_id": 5, "character_id": 5, "accepted": true })));
+            assert!(refused(vote).contains("terminé"));
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// QA-02 : exclusion pendant le vote puis demande de changement : le retirage
+    /// ne concerne que les joueurs encore en jeu. Le binôme exclu reste tel quel
+    /// (exclu, 0 point) et son univers n'est pas redonné.
+    #[test]
+    fn a_redraw_after_an_exclusion_keeps_the_excluded_pair() {
+        let (dir, db, env) = vote_table("retirage");
+        let _rx = online(&env, "game.50", &[1, 2, 5]);
+        env.hub.age(Duration::from_secs(31)); // Cid (3) hors ligne depuis plus de 30 s
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            let out = exclude(&tx, &env, 50, 3, &by(1, json!({ "player_id": 1 })))?;
+            assert_eq!(names(&out), ["player.excluded"], "vote toujours en cours : 3 joueurs attendus");
+            for (who, character, accepted) in [(1, 1, true), (2, 2, true), (5, 5, false)] {
+                let body = json!({ "player_id": who, "character_id": character, "accepted": accepted });
+                crate::services::game::vote_character(&tx, &env, 50, &by(who, body))?;
+            }
+            assert_eq!(tx.one::<i64>("SELECT draw_number FROM games WHERE id = 50", [])?, 2, "retirage");
+            let seated = seats(&tx, 50)?;
+            let kept: Vec<(i64, bool, bool, i64)> =
+                seated.iter().filter(|s| s.is_eliminated).map(|s| (s.player_id, s.is_excluded, s.is_eliminated, s.universe_id)).collect();
+            assert_eq!(kept, [(3, true, true, 2), (4, false, true, 2)]);
+            let alive: Vec<&Seat> = seated.iter().filter(|s| !s.is_eliminated).collect();
+            assert_eq!(alive.len(), 3);
+            assert!(alive.iter().all(|s| s.universe_id != 2 && s.character_vote.is_none()), "univers 2 pris, votes remis à zéro");
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ─── Lot 8 (O7, QA-18) ───────────────────────────────────────────────────────
+
+    /// O7 : passer le tour d'un absent ou l'exclure attend 30 s d'absence, mesurées
+    /// par le serveur : un rechargement de page ou une micro-coupure ne suffit pas.
+    #[test]
+    fn an_absent_player_is_given_thirty_seconds() {
+        let (dir, db, env) = table("absent");
+        let _rx = online(&env, "game.50", &[1, 3, 4]);
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            // Bea (2) doit jouer et vient de perdre sa connexion
+            let early = refused(skip_turn(&tx, &env, 50, &by(1, json!({ "player_id": 1 }))));
+            assert!(early.contains("Bea vient de se déconnecter : attends encore"), "{early}");
+            assert!(refused(exclude(&tx, &env, 50, 2, &by(1, json!({ "player_id": 1 })))).contains("vient de se déconnecter"));
+            env.hub.age(Duration::from_secs(31));
+            skip_turn(&tx, &env, 50, &by(1, json!({ "player_id": 1 })))?;
+            assert_eq!(tx.one::<i64>("SELECT current_player_id FROM rounds WHERE id = 60", [])?, 3, "tour de Bea passé");
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// QA-18 : pendant le vote, l'admin a désactivé des binômes et il ne reste plus
+    /// assez d'univers pour un nouveau tirage. Le dernier vote conclut quand même :
+    /// chacun garde son personnage, aucune demande de changement n'est décomptée.
+    #[test]
+    fn the_vote_ends_when_no_redraw_is_possible() {
+        let (dir, db, env) = vote_table("sans-retirage");
+        let _rx = online(&env, "game.50", &[1, 2, 3, 4, 5]);
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            // Un seul univers jouable pour 3 équipes
+            tx.execute("UPDATE characters SET hidden = 1 WHERE universe_id <> 1", [])?;
+            let vote = |who: i64, character: i64, accepted: bool| {
+                let body = json!({ "player_id": who, "character_id": character, "accepted": accepted });
+                crate::services::game::vote_character(&tx, &env, 50, &by(who, body))
+            };
+            for (who, character, accepted) in [(1, 1, true), (2, 2, true), (3, 3, false), (4, 4, true)] {
+                vote(who, character, accepted)?;
+            }
+            let out = vote(5, 5, true)?;
+            assert_eq!(names(&out), ["round.started", "character.vote.cast"]);
+            assert_eq!(out.events[1].data["characters_kept"], true);
+            assert_eq!(out.events[1].data["change_player_ids"], json!([3]));
+            assert!(tx.one::<Option<String>>("SELECT characters_confirmed_at FROM games WHERE id = 50", [])?.is_some(), "vote clos");
+            assert_eq!(tx.one::<i64>("SELECT draw_number FROM games WHERE id = 50", [])?, 1, "pas de nouveau tirage");
+            assert_eq!(tx.one::<i64>("SELECT character_id FROM binome_player WHERE player_id = 3", [])?, 3, "personnage gardé");
+            let g = game_or_404(&tx, 50)?;
+            assert_eq!(g.character_changes_left(3), crate::services::common::MAX_CHARACTER_CHANGES, "demande non décomptée");
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

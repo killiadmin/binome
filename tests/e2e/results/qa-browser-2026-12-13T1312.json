@@ -1,0 +1,27 @@
+{
+  "results": [
+    {
+      "ok": true,
+      "id": "S3",
+      "message": "pseudo contenant du HTML affiché en texte dans le salon",
+      "detail": {
+        "raw": 1,
+        "tag": 0
+      }
+    },
+    {
+      "ok": false,
+      "id": "n7",
+      "message": "scénario interrompu : mon-tour 844×390 : locator.waitFor: Timeout 15000ms exceeded."
+    },
+    {
+      "ok": true,
+      "id": "JS",
+      "message": "aucune erreur JavaScript ni réponse 5xx dans les pages",
+      "detail": []
+    }
+  ],
+  "observations": [],
+  "problems": [],
+  "shots": "/private/tmp/claude-501/s/222175658532/scratchpad/qa/shots"
+}

@@ -27,8 +27,12 @@ pub mod social;
 pub enum Followup {
     /// Clore le tirage de carte de cette action à l'échéance (`card_draw_deadline`).
     ExpireCardDraw { action_id: i64, deadline: String },
-    /// Désabonner ce joueur de ce canal, après la diffusion des events (exclusion).
+    /// Désabonner ce joueur de ce canal, après la diffusion des events (exclusion,
+    /// départ du salon).
     Evict { channel: String, player_id: i64 },
+    /// Fermer toutes les connexions temps réel de ce joueur, après la diffusion des
+    /// events : ses jetons viennent d'être révoqués (mot de passe posé, profil effacé).
+    Disconnect { player_id: i64 },
 }
 
 #[derive(Debug)]
@@ -59,6 +63,10 @@ impl Out {
     }
     pub fn event(mut self, e: Event) -> Self {
         self.events.push(e);
+        self
+    }
+    pub fn followup(mut self, f: Followup) -> Self {
+        self.followups.push(f);
         self
     }
 }

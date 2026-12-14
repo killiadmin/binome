@@ -40,13 +40,14 @@ export const roomService = {
     },
 
     /**
-     * Se mettre prêt
+     * Se mettre prêt (ou ne plus l'être)
      * PATCH /api/rooms/{room}/ready
-     * body: { player_id }
+     * body: { player_id, ready? } — `ready` : l'état voulu ; sans lui, le serveur bascule
      */
-    ready(roomId, playerId) {
+    ready(roomId, playerId, ready) {
         return api.patch(`/rooms/${roomId}/ready`, {
             player_id: playerId,
+            ready,
         })
     },
 

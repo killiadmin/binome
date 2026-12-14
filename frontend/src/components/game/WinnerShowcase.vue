@@ -1,6 +1,7 @@
 <script setup>
 import {computed, onMounted, onUnmounted, ref} from 'vue'
 import PlayerAvatar from '../player/PlayerAvatar.vue'
+import {pointsLabel} from '../../services/ranking'
 
 // Annonce du (des) grand(s) gagnant(s) en fin de partie : carte du
 // personnage, photo du joueur, et feu d'artifice pixel-art en fond.
@@ -203,7 +204,7 @@ onUnmounted(() => {
           <p class="winner-card__pseudo">{{ w.pseudo }}</p>
           <p class="winner-card__character">{{ w.character ?? '???' }}</p>
           <span v-if="w.universe" class="winner-card__universe">{{ w.universe }}</span>
-          <span v-if="w.score != null" class="winner-card__score">{{ w.score }} pts</span>
+          <span v-if="w.score != null" class="winner-card__score">{{ pointsLabel(w.score) }}</span>
           <span v-if="w.is_orphan" class="winner-card__orphan">🚷 Orphelin</span>
         </article>
       </div>

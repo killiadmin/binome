@@ -1,0 +1,356 @@
+{
+  "target": "http://127.0.0.1:18101/binome",
+  "tag": "e98au",
+  "timings": {
+    "rooms": 1.064,
+    "postEnd": 2.821,
+    "blockers": 0.999,
+    "gameplay": 1.99
+  },
+  "checks": [
+    {
+      "ok": true,
+      "message": "jeton admin : 64 caractères hexadécimaux"
+    },
+    {
+      "ok": true,
+      "message": "A1 5 salons créés en parallèle, codes uniques",
+      "detail": {
+        "201": 5
+      }
+    },
+    {
+      "ok": true,
+      "message": "A3 code de 2 caractères → 422"
+    },
+    {
+      "ok": true,
+      "message": "A3 code de 2 caractères : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "A3 code inexistant → 422"
+    },
+    {
+      "ok": true,
+      "message": "A3 code inexistant : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "A3 code d'un salon supprimé (« expiré ») → 422"
+    },
+    {
+      "ok": true,
+      "message": "A3 code d'un salon supprimé (« expiré ») : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "A3 salon complet (3/3) → 409"
+    },
+    {
+      "ok": true,
+      "message": "A3 salon complet (3/3) : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "A3 salon verrouillé → 403"
+    },
+    {
+      "ok": true,
+      "message": "A3 salon verrouillé : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "A4 7 arrivées simultanées pour 5 places : jamais plus de 6 membres",
+      "detail": {
+        "members": 6,
+        "tally": {
+          "200": 5,
+          "409": 2
+        }
+      }
+    },
+    {
+      "ok": true,
+      "message": "A5 rejoindre avec un pseudo connecté au salon → 409"
+    },
+    {
+      "ok": true,
+      "message": "A5 rejoindre avec un pseudo connecté au salon : message d'erreur présent"
+    },
+    {
+      "ok": false,
+      "message": "A6/H6 double « Créer une partie » simultané : un seul salon créé",
+      "detail": {
+        "tally": {
+          "201": 2
+        },
+        "rooms": [
+          "4KN5SA",
+          "6WKS3I"
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "message": "A9 double lancement simultané : une seule partie",
+      "detail": {
+        "201": 1,
+        "409": 1
+      }
+    },
+    {
+      "ok": false,
+      "message": "A8 hôte parti (navigateur fermé) : les autres peuvent encore lancer, ou l'hôte est transféré",
+      "detail": {
+        "guestStart": 403,
+        "hostStill": true
+      }
+    },
+    {
+      "ok": false,
+      "message": "H3/E6 confirmer une accusation après la fin (arrêt admin) → refusé",
+      "detail": {
+        "status": 200,
+        "message": "Accusation confirmée."
+      }
+    },
+    {
+      "ok": true,
+      "message": "H3 aucun second « game.ended » après la fin",
+      "detail": {
+        "recus": 0,
+        "winners": []
+      }
+    },
+    {
+      "ok": true,
+      "message": "H3 récap : une seule ligne de score par joueur",
+      "detail": {
+        "lignes": 4
+      }
+    },
+    {
+      "ok": true,
+      "message": "H3 la partie reste « arrêtée par un administrateur »",
+      "detail": {
+        "ended_by_admin": true,
+        "winners": []
+      }
+    },
+    {
+      "ok": false,
+      "message": "C7 répondre à une question après la fin de partie → refusé",
+      "detail": {
+        "status": 200,
+        "events": 1
+      }
+    },
+    {
+      "ok": false,
+      "message": "D9/H3 l'accusation restée en attente est refusée après la fin (exclusion)",
+      "detail": {
+        "status": 200,
+        "message": "Accusation confirmée."
+      }
+    },
+    {
+      "ok": false,
+      "message": "D9/H3 aucun second « game.ended » (résultat déjà annoncé)",
+      "detail": {
+        "second": [
+          [
+            "e2ee98auh3c1"
+          ]
+        ]
+      }
+    },
+    {
+      "ok": false,
+      "message": "D9/H3 récap : 4 lignes de score (pas de doublon)",
+      "detail": {
+        "lignes": 8,
+        "gagnants": [
+          "e2ee98auh3c1",
+          "e2ee98auh3c2",
+          "e2ee98auh3c1"
+        ]
+      }
+    },
+    {
+      "ok": false,
+      "message": "D9/H3 classement : 1 partie jouée chacun (pas de double comptage)",
+      "detail": [
+        {
+          "pseudo": "e2ee98auh3c1",
+          "parties": 2,
+          "score": 11,
+          "victoires": 2
+        },
+        {
+          "pseudo": "e2ee98auh3c2",
+          "parties": 2,
+          "score": 7,
+          "victoires": 1
+        }
+      ]
+    },
+    {
+      "ok": true,
+      "message": "C7 poser une question après la fin → 409"
+    },
+    {
+      "ok": true,
+      "message": "C7 poser une question après la fin : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "C7 passer un tour après la fin → 409"
+    },
+    {
+      "ok": true,
+      "message": "C7 passer un tour après la fin : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "C7 voter pour son personnage après la fin → 409"
+    },
+    {
+      "ok": true,
+      "message": "C7 voter pour son personnage après la fin : message d'erreur présent"
+    },
+    {
+      "ok": false,
+      "message": "H9/D8 hôte hors ligne pendant son tour : un autre joueur peut débloquer la partie",
+      "detail": {
+        "skip": [
+          409,
+          "Seul l'hôte peut décider pour un joueur déconnecté."
+        ],
+        "exclude": [
+          409,
+          "Seul l'hôte peut décider pour un joueur déconnecté."
+        ]
+      }
+    },
+    {
+      "ok": false,
+      "message": "C10 cible connectée mais inactive (ne répond jamais) : l'hôte a un recours",
+      "detail": {
+        "skip": [
+          409,
+          "e2ee98auc102 doit répondre à la question : attends son retour, ou exclus-le de la partie."
+        ],
+        "exclude": [
+          409,
+          "e2ee98auc102 est de nouveau connecté : laisse-lui le temps de jouer."
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "message": "C2 double question simultanée : une seule action, un seul event par joueur",
+      "detail": {
+        "tally": {
+          "200": 1,
+          "409": 1
+        },
+        "played": [
+          1,
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "message": "C3 question hors de son tour → 409"
+    },
+    {
+      "ok": true,
+      "message": "C3 question hors de son tour : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "C3 round inexistant → 404"
+    },
+    {
+      "ok": true,
+      "message": "C4 réponse par un joueur non ciblé → 409"
+    },
+    {
+      "ok": true,
+      "message": "C4 réponse par un joueur non ciblé : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "C4 double réponse simultanée : une seule réponse, le tour avance une fois",
+      "detail": {
+        "tally": {
+          "200": 1,
+          "409": 1
+        },
+        "turns": [
+          1,
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "ok": false,
+      "message": "C4 confirmation et passage de tour simultanés : un seul l'emporte, le tour avance une fois",
+      "detail": {
+        "statuts": [
+          200,
+          200
+        ],
+        "next": 2
+      }
+    }
+  ],
+  "observations": [
+    {
+      "id": "A3",
+      "text": "code saisi en minuscules (2fyjyl) → 200 Tu as rejoint le salon."
+    },
+    {
+      "id": "A5",
+      "text": "membre hors ligne qui retape le code de SON salon (session locale perdue) → 409 « Tu es déjà dans ce salon. »"
+    },
+    {
+      "id": "H6",
+      "text": "salon 4KN5SA : le joueur en est membre = true"
+    },
+    {
+      "id": "H6",
+      "text": "salon 6WKS3I : le joueur en est membre = true"
+    },
+    {
+      "id": "H6",
+      "text": "3e création à la suite (même joueur, toujours membre des précédents) → 201"
+    },
+    {
+      "id": "H6",
+      "text": "GET /profile.current après plusieurs créations → salon LKSP7R"
+    },
+    {
+      "id": "A6",
+      "text": "double appui sur « Prêt » (2 requêtes) → {\"200\":2}, état final is_ready=0 (le serveur bascule : 2 appuis = retour à « pas prêt »)"
+    },
+    {
+      "id": "D9",
+      "text": "exclusion → 200 « e2ee98auh3c3 est exclu, son binôme e2ee98auh3c4 est éliminé. » ; fin : gagnants [\"e2ee98auh3c1\",\"e2ee98auh3c2\"]"
+    },
+    {
+      "id": "H9",
+      "text": "tour de l'hôte ; hôte hors ligne"
+    }
+  ],
+  "cleanup": {
+    "games": 7,
+    "players": 47
+  }
+}

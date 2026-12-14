@@ -1,6 +1,7 @@
 <script setup>
 import {computed, ref} from 'vue'
 import {copyToClipboard} from '../../services/copyToClipboard'
+import {pointsLabel, rankLabel, sharedRanks} from '../../services/ranking'
 
 // Récap de fin de partie (GET /games/{game}/recap) : trophées, qui a trouvé
 // qui, révélation des binômes, et un résumé texte à partager.
@@ -25,12 +26,13 @@ const duration = computed(() => {
 
 const shareText = computed(() => {
   const r = props.recap
+  const ranks = sharedRanks(r.stats)
   const lines = [
     `🎮 Binome — partie ${r.ended_by_admin ? 'arrêtée' : 'terminée'}${duration.value ? ` ${r.ended_by_admin ? 'après' : 'en'} ${duration.value}` : ''}`,
     r.ended_by_admin ? '🛑 Arrêtée par un administrateur, sans vainqueur' : `🏆 ${r.winners.length ? r.winners.join(' & ') : 'Aucun vainqueur'}`,
     '',
     ...r.stats.map((s, i) =>
-        `${['🥇', '🥈', '🥉'][i] ?? `#${i + 1}`} ${s.player_pseudo} (${s.character_name}) — ${s.score} pts`),
+        `${rankLabel(ranks[i])} ${s.player_pseudo} (${s.character_name}) — ${pointsLabel(s.score)}`),
   ]
   if (r.awards.length) {
     lines.push('', ...r.awards.map(a => `${a.emoji} ${a.title} : ${a.pseudos.join(', ')} (${a.detail})`))

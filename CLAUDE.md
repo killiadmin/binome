@@ -66,13 +66,45 @@ remains. Details in `docs/regles-du-jeu.md`.
 - Every business operation runs in ONE SQLite transaction (`BEGIN IMMEDIATE`, single writer) and
   returns the HTTP body + the events to publish **after commit** (`server/src/services/mod.rs`).
   Sensitive transitions stay conditional updates (`answer IS NULL`, `card_draw_status`, …).
+- A game ends once (QA audit 2026-12-13, migration 13): `play::end_game` only touches an
+  `in_progress` game, `answer` / `confirm` refuse a finished one, and `game_stats` has a unique
+  (`game_id`, `player_pseudo`) index. `skip-turn` takes the blocker the host saw
+  (`expected_reason` / `expected_player_id` / `expected_action_id`) and refuses (409) if it changed.
+  Pages that listen to a channel re-read the state after every confirmed (re)subscription (`here`)
+  and never subscribe after unmount (`disposed` flag in `RoomPage` / `RoundPage`). Buttons that
+  send lock while in flight; `ready` takes the wanted state; `join` lets a returning member back in
+  (200, no new `player.joined`); pseudos with invisible characters are refused (`V::pseudo`).
+  Audit report and bench: `docs/qa/`, `tests/e2e/qa/`.
+- Absence remedies (QA audit lot 5, no migration): the hub measures absence server-side
+  (`Hub::offline_for`, from the last departure from a presence channel). Host away ≥ 30 s
+  (`common::HOST_GRACE_SECONDS`) → a delegate decides in its place (`common::host_delegate`): in
+  game the first connected seated player by id (= turn order, `play::assert_decider`: skip-turn,
+  exclude), in the lobby with no game running the first connected member by arrival
+  (`rooms::assert_leader`: start, settings, lock, kick of a member away ≥ 30 s; kicking the host
+  hands the title over, `player.kicked.new_host_id`). The host keeps the title and decides again
+  as soon as it is back. `start` refuses (409) while a room member is offline; during the
+  character vote an offline voter can be excluded and the vote settles without them
+  (`game::settle_votes`; a redraw keeps the excluded pair). `exclude` with target = caller is a
+  voluntary leave (front « Abandonner »). A connected player whose awaited action (turn, answer,
+  confirmation) has been pending ≥ 3 min (`play::INACTIVE_SECONDS`) can be excluded. A second
+  `POST /rooms` by the same player within 5 s, while alone in a game-less room, returns that room.
+  Lot 8: skip-turn / exclude of an offline player need ≥ 30 s of server-measured absence
+  (`common::AFK_GRACE_SECONDS`, `play::assert_offline`, 409 before); a vote whose redraw is
+  impossible (catalogue shrank, `game::redraw` → `None`) concludes with everyone keeping their
+  character (`character.vote.cast.characters_kept`, change not counted).
 - Real-time: in-memory hub (`server/src/realtime/`), channels `room.{id}` / `game.{id}`
   (presence, deduplicated per player), `player.{id}` (private), `lobby` (public). Authorization
-  at subscribe time (room member / game player or spectator / own `player.{id}`). Presence checks (« pseudo
+  at subscribe time (room member / game player or spectator / own `player.{id}`), so losing it
+  must revoke server-side: kick / leave / admin removal → `Followup::Evict` (`rooms::evictions`);
+  token revoked (password set, profile erased) → `Followup::Disconnect` closes all the player's
+  sockets with code 4001, and the front calls `renewRealtimeToken()` after setting a password.
+  Presence checks (« pseudo
   already connected », « player offline ») read the hub, no HTTP call.
 - Front WebSocket access goes entirely through `frontend/src/sockets/useReverb.js` (name and API
   kept from the Echo era). Instantiate it inside a function, and call `resetEcho()` after
-  restoring a session or changing player.
+  restoring a session or changing player. Tabs share the `profile` localStorage key: when another
+  tab switches profile, `profile.js` publishes `profileSwitch` and `RoomPage` / `RoundPage` close
+  their socket and show `ProfileSwitchModal` (QA-20).
 - Pseudos are case/accent-insensitive via the SQLite collation `BINOME_CI` registered by the
   binary — the stock `sqlite3` CLI cannot check or query those columns; use `binome check`.
 - Personal images are served only through signed URLs (`common::image_sig`, checklist 7 D):

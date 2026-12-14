@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use axum::http::StatusCode;
 use rand::seq::SliceRandom;
 use rusqlite::Transaction;
 use serde_json::{json, Value};
@@ -21,15 +22,15 @@ pub fn game_channel(id: i64) -> String {
     format!("game.{id}")
 }
 
-/// POST /rooms/{room}/start
-pub fn start(tx: &Transaction, _env: &Env, room_id: i64, input: &Input) -> AppResult<Out> {
+/// POST /rooms/{room}/start — hôte (ou son délégué s'il est absent, audit QA-09).
+/// Tous les membres doivent être prêts et connectés au salon (audit QA-02) : un
+/// joueur absent au lancement bloquerait le vote des personnages.
+pub fn start(tx: &Transaction, env: &Env, room_id: i64, input: &Input) -> AppResult<Out> {
     let room = room_or_404(tx, room_id)?;
     let mut v = V::new(input);
     let pid = v.player(tx, "player_id")?;
     v.finish()?;
-    if room.created_by != pid.expect("validé") {
-        return Err(AppError::forbidden("Seul le créateur du salon peut lancer la partie."));
-    }
+    crate::services::rooms::assert_leader(tx, env, &room, pid.expect("validé"), "Seul le créateur du salon peut lancer la partie.")?;
     if current_game_id(tx, room.id)?.is_some() {
         return Err(AppError::rule("Une partie est déjà en cours dans ce salon."));
     }
@@ -41,6 +42,13 @@ pub fn start(tx: &Transaction, _env: &Env, room_id: i64, input: &Input) -> AppRe
     if !players.iter().all(|p| p.2) {
         return Err(AppError::unprocessable("Tous les joueurs doivent être prêts."));
     }
+    let channel = crate::services::rooms::room_channel(room.id);
+    if let Some(away) = players.iter().find(|p| !env.hub.is_online(&channel, p.0)) {
+        return Err(AppError::rule(format!(
+            "{} est hors ligne : attends son retour, ou retire-le du salon.",
+            away.1
+        )));
+    }
 
     crate::services::controls::check_room_playable(tx, &room)?;
 
@@ -50,7 +58,7 @@ pub fn start(tx: &Transaction, _env: &Env, room_id: i64, input: &Input) -> AppRe
         (room.id, &room.code, &now),
     )?;
     let ids: Vec<i64> = players.iter().map(|p| p.0).collect();
-    assign_binomes(tx, game_id, &ids, &room, &[])?;
+    assign_binomes(tx, game_id, &ids, &room, &[], &[])?;
 
     let mut seated = seats(tx, game_id)?;
     seated.sort_by_key(|s| s.player_id);
@@ -69,16 +77,17 @@ pub fn start(tx: &Transaction, _env: &Env, room_id: i64, input: &Input) -> AppRe
 }
 
 /// Forme les binômes (mélange, paires, orphelin si impair) et distribue les personnages.
-/// Les personnages refusés sont écartés tant que le catalogue le permet.
-fn assign_binomes(tx: &Transaction, game_id: i64, players: &[i64], room: &Room, excluded: &[i64]) -> AppResult<()> {
+/// Les personnages refusés sont écartés tant que le catalogue le permet ; les
+/// univers `taken` (binômes déjà éliminés, gardés lors d'un retirage) jamais.
+fn assign_binomes(tx: &Transaction, game_id: i64, players: &[i64], room: &Room, excluded: &[i64], taken: &[i64]) -> AppResult<()> {
     let mut shuffled = players.to_vec();
     shuffled.shuffle(&mut rand::rng());
     let teams: Vec<Vec<i64>> = shuffled.chunks(2).map(<[i64]>::to_vec).collect();
 
-    let draw = match (!excluded.is_empty()).then(|| draw_characters(tx, &teams, room, excluded)) {
+    let draw = match (!excluded.is_empty()).then(|| draw_characters(tx, &teams, room, excluded, taken)) {
         Some(Ok(d)) => d,
         // Pas assez de personnages sans les refusés : tirage sur tout le catalogue
-        _ => draw_characters(tx, &teams, room, &[])?,
+        _ => draw_characters(tx, &teams, room, &[], taken)?,
     };
 
     let now = now_db();
@@ -98,8 +107,8 @@ fn assign_binomes(tx: &Transaction, game_id: i64, players: &[i64], room: &Room, 
 }
 
 /// Univers + personnages de chaque équipe, sans rien écrire.
-fn draw_characters(tx: &Transaction, teams: &[Vec<i64>], room: &Room, excluded: &[i64]) -> AppResult<Vec<(i64, Vec<i64>)>> {
-    let universes = resolve_universes(tx, teams.len(), room, excluded)?;
+fn draw_characters(tx: &Transaction, teams: &[Vec<i64>], room: &Room, excluded: &[i64], taken: &[i64]) -> AppResult<Vec<(i64, Vec<i64>)>> {
+    let universes = resolve_universes(tx, teams.len(), room, excluded, taken)?;
     let mut rng = rand::rng();
     let mut out = vec![];
     for (members, (universe_id, universe_name)) in teams.iter().zip(universes) {
@@ -132,8 +141,9 @@ fn draw_characters(tx: &Transaction, teams: &[Vec<i64>], room: &Room, excluded: 
 /// restreints au cosmos du salon en mode `cosmos`, et aux cosmos activés (ou
 /// univers sans cosmos) en mode aléatoire. Le cosmos imposé n'est pas recontrôlé
 /// ici : le lancement l'a vérifié, un retirage en cours de partie le garde.
-fn resolve_universes(tx: &Transaction, teams: usize, room: &Room, excluded: &[i64]) -> AppResult<Vec<(i64, String)>> {
+fn resolve_universes(tx: &Transaction, teams: usize, room: &Room, excluded: &[i64], taken: &[i64]) -> AppResult<Vec<(i64, String)>> {
     let excluded_json = serde_json::to_string(excluded).expect("json");
+    let taken_json = serde_json::to_string(taken).expect("json");
     let cosmos = (room.game_mode == "cosmos").then_some(room.cosmos_id).flatten();
     let cosmos_filter = if room.game_mode == "cosmos" {
         "AND u.cosmos_id IS ?2"
@@ -147,10 +157,10 @@ fn resolve_universes(tx: &Transaction, teams: usize, room: &Room, excluded: &[i6
                  SELECT universe_id FROM characters
                  WHERE {PLAYABLE_CHARACTER} AND id NOT IN (SELECT value FROM json_each(?1))
                  GROUP BY universe_id, level_affectation HAVING COUNT(*) >= 2
-             ) {cosmos_filter}
+             ) AND u.id NOT IN (SELECT value FROM json_each(?4)) {cosmos_filter}
              ORDER BY RANDOM() LIMIT ?3"
         ),
-        (&excluded_json, cosmos, teams as i64),
+        (&excluded_json, cosmos, teams as i64, &taken_json),
         |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
     )?;
     if picked.len() < teams {
@@ -167,10 +177,12 @@ fn resolve_universes(tx: &Transaction, teams: usize, room: &Room, excluded: &[i6
 }
 
 /// Votes en cours, par id de joueur croissant : (acceptés, changements, personnages à changer, total).
+/// Seuls comptent les joueurs encore en jeu : un joueur exclu pendant le vote
+/// (et son binôme, éliminé avec lui) n'est plus attendu (audit QA-02).
 pub fn character_votes(c: &impl Q, game_id: i64) -> AppResult<(Vec<i64>, Vec<i64>, Vec<i64>, usize)> {
     let rows = c.all(
         "SELECT bp.player_id, bp.character_id, bp.character_vote FROM binome_player bp JOIN binomes b ON b.id = bp.binome_id
-         WHERE b.game_id = ?1 ORDER BY bp.player_id",
+         WHERE b.game_id = ?1 AND bp.is_eliminated = 0 ORDER BY bp.player_id",
         [game_id],
         |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, Option<String>>(2)?)),
     )?;
@@ -193,6 +205,9 @@ pub fn vote_character(tx: &Transaction, _env: &Env, game_id: i64, input: &Input)
         return Err(AppError::rule("Le choix des personnages est terminé."));
     }
     let seat = seats(tx, g.id)?.into_iter().find(|s| s.player_id == pid).ok_or_else(|| AppError::rule("Tu ne joues pas dans cette partie."))?;
+    if seat.is_eliminated {
+        return Err(AppError::rule("Tu as été éliminé de cette partie."));
+    }
     if seat.character_id != character_id {
         return Err(AppError::rule("Les personnages ont été tirés à nouveau : regarde ton nouveau personnage."));
     }
@@ -209,44 +224,86 @@ pub fn vote_character(tx: &Transaction, _env: &Env, game_id: i64, input: &Input)
         (if accepted { "accepted" } else { "change" }, now_db(), seat.binome_id, pid),
     )?;
 
-    let (acc, change, change_chars, total) = character_votes(tx, g.id)?;
     let mut events: Events = vec![];
-    let vote_cast = |accepted: Vec<i64>, change: Vec<i64>, draw: i64| {
-        Event::on(
-            game_channel(g.id),
-            "character.vote.cast",
-            json!({ "game_id": g.id, "draw_number": draw, "accepted_player_ids": accepted, "change_player_ids": change }),
-        )
-    };
-
+    let (acc, change, _, total) = character_votes(tx, g.id)?;
     if acc.len() + change.len() < total {
-        events.push(vote_cast(acc, change, g.draw_number));
-    } else if !change.is_empty() {
-        let changes = redraw(tx, &g, &change, &change_chars)?;
-        events.push(Event::on(
-            game_channel(g.id),
-            "characters.redrawn",
-            json!({
-                "game_id": g.id,
-                "draw_number": g.draw_number + 1,
-                "change_count": change.len(),
-                "change_player_ids": change,
-                "character_changes_left": changes_left_list(tx, &changes)?,
-            }),
-        ));
+        events.push(vote_cast(&g, acc, change, g.draw_number, false));
     } else {
-        tx.run("UPDATE games SET characters_confirmed_at = ?1, updated_at = ?1 WHERE id = ?2", (now_db(), g.id))?;
-        create_round(tx, g.id, 1, &mut events)?;
-        events.push(vote_cast(acc, vec![], g.draw_number));
+        settle_votes(tx, &g, &mut events)?;
     }
 
     Ok(Out::message(if accepted { "Personnage accepté." } else { "Demande de changement enregistrée." }).with(events))
 }
 
+/// `characters_kept` : le vote se conclut malgré des demandes de changement, faute
+/// de personnages pour un nouveau tirage (audit QA-18) ; chacun garde le sien.
+fn vote_cast(g: &Game, accepted: Vec<i64>, change: Vec<i64>, draw: i64, characters_kept: bool) -> Event {
+    Event::on(
+        game_channel(g.id),
+        "character.vote.cast",
+        json!({
+            "game_id": g.id,
+            "draw_number": draw,
+            "accepted_player_ids": accepted,
+            "change_player_ids": change,
+            "characters_kept": characters_kept,
+        }),
+    )
+}
+
+/// Clôt le vote si tous les joueurs encore en jeu ont voté : nouveau tirage si
+/// l'un d'eux demande à changer, sinon premier round. Appelé après chaque vote,
+/// et après une exclusion pendant le vote (le dernier attendu peut être l'exclu).
+/// Si le catalogue ne permet plus de nouveau tirage (binômes désactivés par
+/// l'admin pendant le vote, audit QA-18), le vote se conclut quand même : chacun
+/// garde son personnage, et aucune demande de changement n'est décomptée.
+pub(crate) fn settle_votes(tx: &Transaction, g: &Game, events: &mut Events) -> AppResult<()> {
+    let (acc, change, change_chars, total) = character_votes(tx, g.id)?;
+    if total == 0 || acc.len() + change.len() < total {
+        return Ok(());
+    }
+    if !change.is_empty() {
+        if let Some(changes) = redraw(tx, g, &change, &change_chars)? {
+            events.push(Event::on(
+                game_channel(g.id),
+                "characters.redrawn",
+                json!({
+                    "game_id": g.id,
+                    "draw_number": g.draw_number + 1,
+                    "change_count": change.len(),
+                    "change_player_ids": change,
+                    "character_changes_left": changes_left_list(tx, &changes)?,
+                }),
+            ));
+            return Ok(());
+        }
+    }
+    let kept = !change.is_empty();
+    tx.run("UPDATE games SET characters_confirmed_at = ?1, updated_at = ?1 WHERE id = ?2", (now_db(), g.id))?;
+    create_round(tx, g.id, 1, events)?;
+    events.push(vote_cast(g, acc, change, g.draw_number, kept));
+    Ok(())
+}
+
 /// Nouveau tirage complet avec les mêmes joueurs (pas les spectateurs arrivés depuis).
-/// Chaque demandeur consomme une de ses demandes de changement. Renvoie la partie à jour.
-fn redraw(tx: &Transaction, g: &Game, askers: &[i64], rejected_now: &[i64]) -> AppResult<Game> {
-    let players: Vec<i64> = seats(tx, g.id)?.iter().map(|s| s.player_id).collect();
+/// Chaque demandeur consomme une de ses demandes de changement. Renvoie la partie à jour,
+/// ou `None` sans rien écrire si le catalogue jouable n'a plus assez d'univers (QA-18).
+/// Un binôme éliminé pendant le vote (exclusion, audit QA-02) est gardé tel quel,
+/// et son univers n'est pas redonné : seuls les joueurs encore en jeu sont retirés.
+fn redraw(tx: &Transaction, g: &Game, askers: &[i64], rejected_now: &[i64]) -> AppResult<Option<Game>> {
+    let seated = seats(tx, g.id)?;
+    let players: Vec<i64> = seated.iter().filter(|s| !s.is_eliminated).map(|s| s.player_id).collect();
+    let mut taken: Vec<i64> = seated.iter().filter(|s| s.is_eliminated).map(|s| s.universe_id).collect();
+    taken.dedup();
+    // Une partie en cours a toujours son salon (ses joueurs ne peuvent pas le quitter)
+    let room = game_room(tx, g)?.ok_or_else(|| AppError::rule("Le salon de cette partie n'existe plus."))?;
+    // Faisable ? Même contrôle que le tirage, avant toute écriture. Sans écarter
+    // les refusés : `assign_binomes` se replie alors sur tout le catalogue.
+    match resolve_universes(tx, players.len().div_ceil(2), &room, &[], &taken) {
+        Ok(_) => {}
+        Err(AppError::Status(code, _)) if code == StatusCode::UNPROCESSABLE_ENTITY => return Ok(None),
+        Err(e) => return Err(e),
+    }
     let mut rejected = g.rejected_character_ids.clone();
     for id in rejected_now {
         if !rejected.contains(id) {
@@ -257,15 +314,17 @@ fn redraw(tx: &Transaction, g: &Game, askers: &[i64], rejected_now: &[i64]) -> A
     for id in askers {
         *changes.entry(*id).or_default() += 1;
     }
-    tx.run("DELETE FROM binomes WHERE game_id = ?1", [g.id])?;
+    tx.run(
+        "DELETE FROM binomes WHERE game_id = ?1
+         AND NOT EXISTS (SELECT 1 FROM binome_player bp WHERE bp.binome_id = binomes.id AND bp.is_eliminated = 1)",
+        [g.id],
+    )?;
     tx.run(
         "UPDATE games SET draw_number = draw_number + 1, rejected_character_ids = ?1, character_changes = ?2, updated_at = ?3 WHERE id = ?4",
         (serde_json::to_string(&rejected).expect("json"), serde_json::to_string(&changes).expect("json"), now_db(), g.id),
     )?;
-    // Une partie en cours a toujours son salon (ses joueurs ne peuvent pas le quitter)
-    let room = game_room(tx, g)?.ok_or_else(|| AppError::rule("Le salon de cette partie n'existe plus."))?;
-    assign_binomes(tx, g.id, &players, &room, &rejected)?;
-    game_or_404(tx, g.id)
+    assign_binomes(tx, g.id, &players, &room, &rejected, &taken)?;
+    game_or_404(tx, g.id).map(Some)
 }
 
 /// Demandes de changement restantes de chaque joueur assis, par id croissant.

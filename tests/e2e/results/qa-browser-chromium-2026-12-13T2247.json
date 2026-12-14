@@ -1,0 +1,37 @@
+{
+  "results": [
+    {
+      "ok": true,
+      "id": "QA-09",
+      "message": "hôte hors ligne depuis 30 s : la page du premier arrivé propose de retirer l'absent, le lancement attend son départ",
+      "detail": {
+        "avant_30s": false,
+        "retirer": true,
+        "lancement": " e2eknpj1n11h1 est hors ligne : attends son retour, ou retire-le du salon."
+      }
+    },
+    {
+      "ok": true,
+      "id": "QA-09",
+      "message": "retirer l'hôte absent : le joueur devient hôte et lance la partie depuis sa page",
+      "detail": {
+        "couronne": true,
+        "partie": 192
+      }
+    },
+    {
+      "ok": true,
+      "id": "JS",
+      "message": "aucune erreur JavaScript ni réponse 5xx dans les pages",
+      "detail": []
+    }
+  ],
+  "observations": [
+    {
+      "id": "JS",
+      "text": "vus depuis la page : aucun rejet ni exception non interceptés"
+    }
+  ],
+  "problems": [],
+  "shots": "/private/tmp/claude-501/s/222175658532/scratchpad/qa/shots-lot5"
+}

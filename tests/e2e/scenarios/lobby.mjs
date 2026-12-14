@@ -48,6 +48,15 @@ export async function lobby(ctx) {
     ctx.check(third.data.room.max_players === 3, 'join : max_players renvoyé', third.data.room)
     await ctx.refused(409, 'POST', '/rooms/join', { body: { pseudo: ctx.pseudo('t4'), code: tc.data.room.code } }, 'rejoindre un salon complet')
     await api.patch('/rooms/:room/ready', { params: { room: tc.data.room.id }, body: { player_id: trio[2].id }, expect: 200 })
+    // Lancement seulement si tout le salon est connecté (audit QA-02) : le 3e est encore hors ligne
+    const tcCh = `room.${tc.data.room.id}`
+    for (const b of trio.slice(0, 2)) {
+        await b.connect()
+        await b.sub(tcCh)
+    }
+    await ctx.refused(409, 'POST', '/rooms/:room/start', { params: { room: tc.data.room.id }, body: { player_id: trio[0].id } }, 'lancer avec un joueur hors ligne')
+    await trio[2].connect()
+    await trio[2].sub(tcCh)
     const started = await api.post('/rooms/:room/start', { params: { room: tc.data.room.id }, body: { player_id: trio[0].id }, expect: 201 })
     await ctx.refused(403, 'DELETE', '/admin/games/:game', { params: { game: started.data.game_id }, admin: true }, 'supprimer une partie sans le mot de passe de suppression')
     await ctx.refused(403, 'DELETE', '/admin/games/:game', { params: { game: started.data.game_id }, admin: true, headers: { 'X-Delete-Password': 'mauvais mot de passe' } }, 'supprimer une partie avec un mauvais mot de passe')

@@ -1970,6 +1970,7 @@
     "$.accepted_player_ids[]": "int",
     "$.change_player_ids": "array",
     "$.change_player_ids[]": "int",
+    "$.characters_kept": "bool",
     "$.draw_number": "int",
     "$.game_id": "int"
   },
@@ -2088,6 +2089,7 @@
     "$.kicked_by": "object",
     "$.kicked_by.id": "int",
     "$.kicked_by.pseudo": "string",
+    "$.new_host_id": "null",
     "$.player": "object",
     "$.player.id": "int",
     "$.player.pseudo": "string",

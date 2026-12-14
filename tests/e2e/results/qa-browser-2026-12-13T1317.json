@@ -1,0 +1,83 @@
+{
+  "results": [
+    {
+      "ok": false,
+      "id": "N8b",
+      "message": "retour pendant le chargement : plus abonné à la partie une fois la page quittée",
+      "detail": [
+        "joining"
+      ]
+    },
+    {
+      "ok": false,
+      "id": "N8",
+      "message": "« Abandonner » : la partie n'attend plus ce joueur",
+      "detail": {
+        "toujours_assis": true,
+        "vote_en_cours": true,
+        "acceptes": 2
+      }
+    },
+    {
+      "ok": true,
+      "id": "N8b",
+      "message": "retour après chargement : plus abonné à la partie une fois la page quittée",
+      "detail": [
+        "joining",
+        "leaving"
+      ]
+    },
+    {
+      "ok": false,
+      "id": "N8",
+      "message": "« Abandonner » : la partie n'attend plus ce joueur",
+      "detail": {
+        "toujours_assis": true,
+        "vote_en_cours": true,
+        "acceptes": 2
+      }
+    },
+    {
+      "ok": true,
+      "id": "JS",
+      "message": "aucune erreur JavaScript ni réponse 5xx dans les pages",
+      "detail": []
+    }
+  ],
+  "observations": [
+    {
+      "id": "N8",
+      "text": "retour PENDANT le chargement : page /binome/rooms, présence dans game.159 vue par l'hôte : joining"
+    },
+    {
+      "id": "N8",
+      "text": "présence du joueur vue par l'hôte : room.259 joining → room.259 leaving → game.159 joining"
+    },
+    {
+      "id": "N8",
+      "text": "après « Abandonner », créer un nouveau salon → 409 (alors que le joueur est toujours assis dans la partie 159)"
+    },
+    {
+      "id": "N8",
+      "text": "l'hôte tente d'exclure le joueur parti → 409 « Les joueurs choisissent encore leurs personnages. »"
+    },
+    {
+      "id": "N8",
+      "text": "retour APRÈS chargement : page /binome/rooms, présence dans game.160 vue par l'hôte : joining → leaving"
+    },
+    {
+      "id": "N8",
+      "text": "présence du joueur vue par l'hôte : room.260 joining → room.260 leaving → game.160 joining → game.160 leaving"
+    },
+    {
+      "id": "N8",
+      "text": "après « Abandonner », créer un nouveau salon → 201 (alors que le joueur est toujours assis dans la partie 160)"
+    },
+    {
+      "id": "N8",
+      "text": "l'hôte tente d'exclure le joueur parti → 409 « Les joueurs choisissent encore leurs personnages. »"
+    }
+  ],
+  "problems": [],
+  "shots": "/private/tmp/claude-501/s/222175658532/scratchpad/qa/shots"
+}

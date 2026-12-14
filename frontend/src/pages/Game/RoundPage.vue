@@ -11,8 +11,11 @@ import WinnerShowcase from '../../components/game/WinnerShowcase.vue'
 import PlayerAvatar from '../../components/player/PlayerAvatar.vue'
 import RoundTransition from '../../components/game/RoundTransition.vue'
 import PixelVeil from '../../components/game/PixelVeil.vue'
+import ProfileSwitchModal from '../../components/player/ProfileSwitchModal.vue'
+import {profileSwitch} from '../../services/profile'
 import {useDecipherText} from '../../composables/useDecipherText'
 import {matchForbiddenWords} from '../../services/forbiddenWords'
+import {pointsLabel, rankLabel, sharedRanks} from '../../services/ranking'
 import {
   BModal, BFormInput,
   BAlert, BSpinner
@@ -108,6 +111,8 @@ const showAccusationConfirmModal = ref(false)
 const submittingConfirm    = ref(false)
 
 const gameStats       = ref([])
+// Ex æquo au même rang, comme le classement (audit QA-19)
+const scoreRanks      = computed(() => sharedRanks(gameStats.value))
 const showScoreBoard  = ref(false)
 const recap           = ref(null)
 
@@ -168,6 +173,12 @@ const LEAVE_GRACE_MS = 3000
 // Délai avant de proposer à l'hôte de passer son tour / de l'exclure : évite
 // une décision hâtive sur un simple rechargement ou un écran verrouillé.
 const AFK_GRACE_SECONDS = 30
+// Hôte absent depuis ce délai : le premier joueur connecté décide à sa place
+// (aligné sur common::HOST_GRACE_SECONDS, revérifié par le serveur).
+const HOST_GRACE_SECONDS = 30
+// Joueur connecté que la partie attend depuis ce délai : l'hôte peut l'exclure
+// (aligné sur play::INACTIVE_SECONDS, revérifié par le serveur).
+const INACTIVE_SECONDS = 180
 
 const AFK_REASONS = {
   turn:       "C'est son tour de jouer",
@@ -201,6 +212,25 @@ const correctingActionId = ref(null)
 let stopConnectionWatch = null
 let hiddenAt = null
 let syncing = false
+// Une resync demandée pendant qu'une autre tourne est rejouée ensuite : la
+// première a pu lire l'état AVANT l'abonnement confirmé (events perdus).
+let resyncAgain = false
+// Page quittée : un onMounted encore en attente (chargement lent) ne doit plus
+// s'abonner, sinon l'abonnement survit à la page (joueur vu « en ligne »).
+let disposed = false
+
+// Autre profil ouvert dans un autre onglet de ce navigateur (audit QA-20) : la
+// page ne peut plus jouer pour ce joueur. On ferme sa connexion temps réel (il
+// passe hors ligne : la partie se met en pause, l'hôte décide) et on l'explique.
+const switchedAway = ref(false)
+const switchedPlayer = ref(null)
+watch(profileSwitch, (sw) => {
+  if (!sw || disposed || gameEnded.value || sw.from.id !== myPlayerId.value) return
+  stopConnectionWatch?.()
+  resetEcho()
+  switchedPlayer.value = sw.from
+  switchedAway.value = true
+})
 
 // ─── COMPUTED ─────────────────────────────────────────────────────────────────
 
@@ -293,15 +323,16 @@ const blocker = computed(() => {
       .filter(a => a.round_id === currentRound.value.id && a.player?.id === cp)
       .at(-1)
 
-  if (!last) return {playerId: cp, reason: 'turn'}
+  // actionId : l'action attendue, renvoyée au serveur par « Passer » (skipBlockedTurn)
+  if (!last) return {playerId: cp, reason: 'turn', actionId: null}
   if (last.type === 'question' && last.is_valid && last.answer == null) {
-    return {playerId: last.target_player?.id, reason: 'answer'}
+    return {playerId: last.target_player?.id, reason: 'answer', actionId: last.id}
   }
   if (last.type === 'question' && isCardDrawOpen(last)) {
-    return {playerId: cp, reason: 'draw'}
+    return {playerId: cp, reason: 'draw', actionId: last.id}
   }
   if (last.type === 'accusation' && last.accusation_confirmed == null) {
-    return {playerId: last.target_player?.id, reason: 'accusation'}
+    return {playerId: last.target_player?.id, reason: 'accusation', actionId: last.id}
   }
   return null
 })
@@ -334,6 +365,35 @@ const hostPseudo = computed(() =>
     players.value.find(p => p.id === hostId.value)?.pseudo ?? members.value.get(hostId.value) ?? "l'hôte"
 )
 
+function offlineSeconds(playerId) {
+  if (isOnline(playerId)) return 0
+  return Math.max(0, Math.floor((now.value - offlineSince.value[playerId]) / 1000))
+}
+
+// Hôte absent depuis HOST_GRACE_SECONDS : le premier joueur connecté, non exclu,
+// dans l'ordre de la liste (ordre de passage), décide à sa place. Même règle
+// que le serveur (play::assert_decider) ; il reprend la main dès son retour.
+const delegateId = computed(() => {
+  if (gameEnded.value) return null
+  const h = hostId.value
+  if (h !== null && offlineSeconds(h) < HOST_GRACE_SECONDS) return null
+  return players.value.find(p => p.id !== h && !p.is_excluded && isOnline(p.id))?.id ?? null
+})
+const delegatePseudo = computed(() => players.value.find(p => p.id === delegateId.value)?.pseudo ?? null)
+// Moi : je peux passer un tour / exclure (hôte, ou délégué de l'hôte absent)
+const isDecider = computed(() => isHost.value || (delegateId.value !== null && delegateId.value === myPlayerId.value))
+
+// Qui débloquera, vu par un joueur qui ne décide pas
+function decisionHint(blockerId) {
+  if (delegateId.value) return `L'hôte est déconnecté : ${delegatePseudo.value} décide à sa place.`
+  if (hostId.value !== null && !isOnline(hostId.value)) {
+    return blockerId === hostId.value
+        ? "C'est l'hôte : si son absence dure, le premier joueur connecté décidera à sa place."
+        : `L'hôte (${hostPseudo.value}) est déconnecté lui aussi : si son absence dure, le premier joueur connecté décidera à sa place.`
+  }
+  return `En attente de son retour, ou de la décision de l'hôte (${hostPseudo.value}).`
+}
+
 // Le joueur attendu est hors ligne : la partie est en pause. Seul l'hôte
 // décide, après AFK_GRACE_SECONDS : passer son tour (sauf s'il doit répondre à
 // une question — une réponse est obligatoire) ou l'exclure. Le serveur
@@ -343,8 +403,8 @@ const afkBlocker = computed(() => {
   if (!b?.playerId || isOnline(b.playerId)) return null
   const player = players.value.find(p => p.id === b.playerId)
   if (!player) return null
-  const seconds = Math.max(0, Math.floor((now.value - offlineSince.value[b.playerId]) / 1000))
-  const decides = isHost.value && b.playerId !== myPlayerId.value
+  const seconds = offlineSeconds(b.playerId)
+  const decides = isDecider.value && b.playerId !== myPlayerId.value
   return {
     ...b,
     player,
@@ -352,9 +412,45 @@ const afkBlocker = computed(() => {
     waitLeft: Math.max(0, AFK_GRACE_SECONDS - seconds),
     canSkip: decides && b.reason !== 'answer',
     canExclude: decides,
-    hostOffline: hostId.value !== null && !isOnline(hostId.value),
   }
 })
+
+// Depuis quand cette page voit la partie attendre le même blocage (tour sans
+// horodatage serveur) ; une question / accusation a sa date de création.
+const blockerSeen = ref({key: null, at: 0})
+watch(blocker, (b) => {
+  const key = b ? `${b.reason}:${b.playerId}:${b.actionId ?? ''}` : null
+  if (key !== blockerSeen.value.key) blockerSeen.value = {key, at: Date.now()}
+}, {immediate: true})
+
+// Joueur connecté qui ne joue plus (téléphone posé, page ouverte) depuis
+// INACTIVE_SECONDS : l'hôte peut l'exclure (QA-10). Le tirage de carte, lui,
+// expire seul au bout de 30 s.
+const idleBlocker = computed(() => {
+  const b = blocker.value
+  if (!b?.playerId || b.playerId === myPlayerId.value || !isOnline(b.playerId) || b.reason === 'draw') return null
+  const player = players.value.find(p => p.id === b.playerId)
+  if (!player) return null
+  const action = b.actionId ? actions.value.find(a => (a.action_id ?? a.id) === b.actionId) : null
+  const since = action?.created_at ? Date.parse(action.created_at) : blockerSeen.value.at
+  const seconds = Math.floor((now.value - since) / 1000)
+  if (!(seconds >= INACTIVE_SECONDS)) return null
+  return {...b, player, seconds, canExclude: isDecider.value}
+})
+
+// Vote des personnages bloqué par un absent (QA-02) : joueurs encore en jeu,
+// hors ligne, qui n'ont pas voté. L'hôte peut les exclure après AFK_GRACE_SECONDS.
+const votingPlayers = computed(() => players.value.filter(p => !eliminatedPlayerIds.value.has(p.id)))
+const voteAbsentees = computed(() => {
+  if (!votingCharacters.value || gameEnded.value) return []
+  return votingPlayers.value
+      .filter(p => !isOnline(p.id) && !acceptedPlayerIds.value.has(p.id) && !changePlayerIds.value.has(p.id))
+      .map(p => {
+        const seconds = offlineSeconds(p.id)
+        return {player: p, seconds, waitLeft: Math.max(0, AFK_GRACE_SECONDS - seconds)}
+      })
+})
+const voteWaitLeft = computed(() => Math.max(0, ...voteAbsentees.value.map(a => a.waitLeft)))
 
 const amAccepted = computed(() => acceptedPlayerIds.value.has(myPlayerId.value))
 const amAskingChange = computed(() => changePlayerIds.value.has(myPlayerId.value))
@@ -568,7 +664,11 @@ function restorePendingPrompts() {
 // Au réveil d'une app installée sur l'écran d'accueil, le réseau revient
 // parfois après l'appel : on réessaie quelques fois avant d'abandonner.
 async function resync({attempts = 3} = {}) {
-  if (syncing) return false
+  if (disposed) return false
+  if (syncing) {
+    resyncAgain = true
+    return false
+  }
   syncing = true
   try {
     for (let i = 0; i < attempts; i++) {
@@ -585,6 +685,10 @@ async function resync({attempts = 3} = {}) {
     return false
   } finally {
     syncing = false
+    if (resyncAgain) {
+      resyncAgain = false
+      resync()
+    }
   }
 }
 
@@ -644,6 +748,9 @@ onMounted(async () => {
   } finally {
     loading.value = false
   }
+  // Quittée pendant le chargement (bouton précédent) : onUnmounted est déjà
+  // passé, rien ne doit plus s'abonner ni toucher à la connexion partagée.
+  if (disposed) return
 
   resetEcho()
   const {joinGame, joinPlayerChannel, onConnectionChange} = useReverb(myPlayerId.value)
@@ -681,6 +788,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  disposed = true
   stopConnectionWatch?.()
   clearInterval(clock)
   clearTimeout(noticeTimer)
@@ -699,6 +807,9 @@ onUnmounted(() => {
 
 function handleHere(list) {
   // `here` = abonnement à game.{id} réussi (initial ou après réabonnement).
+  // Les events publiés entre la lecture de l'état et ce moment sont perdus
+  // (question posée pendant l'ouverture de la page) : on relit l'état.
+  resync()
   subscriptionFailed.value = false
   members.value = new Map(list.map(m => [m.id, m.pseudo]))
   const stamp = Date.now()
@@ -806,7 +917,10 @@ function handleTurnSkipped(data) {
     draw:       'sa carte est perdue',
   }[data.reason] ?? 'son tour est passé'
 
-  showNotice(`⏭️ ${data.player?.pseudo} est déconnecté : ${outcome} (décision de l'hôte).`)
+  const by = data.skipped_by && data.skipped_by.id !== hostId.value
+      ? `décision de ${data.skipped_by.pseudo}, à la place de l'hôte`
+      : "décision de l'hôte"
+  showNotice(`⏭️ ${data.player?.pseudo} est déconnecté : ${outcome} (${by}).`)
 }
 
 function handlePlayerExcluded(data) {
@@ -814,6 +928,9 @@ function handlePlayerExcluded(data) {
   players.value = players.value.map(p => removed.includes(p.id)
       ? {...p, is_eliminated: true, is_excluded: p.id === data.player?.id || p.is_excluded}
       : p)
+  // Pendant le vote, leurs votes ne comptent plus (le serveur non plus)
+  acceptedPlayerIds.value = new Set([...acceptedPlayerIds.value].filter(id => !removed.includes(id)))
+  changePlayerIds.value = new Set([...changePlayerIds.value].filter(id => !removed.includes(id)))
 
   // Question / accusation devenue sans objet : retirée, son auteur rejoue.
   if (data.cancelled_action_id) {
@@ -830,9 +947,15 @@ function handlePlayerExcluded(data) {
     }
   }
 
+  const by = data.excluded_by
+  const what = by?.id === data.player?.id
+      ? `${data.player.pseudo} a quitté la partie`
+      : by && by.id !== hostId.value
+          ? `${data.player.pseudo} a été exclu par ${by.pseudo}, à la place de l'hôte`
+          : `${data.player.pseudo} a été exclu par l'hôte`
   showNotice(data.partner
-      ? `🚪 ${data.player.pseudo} a été exclu par l'hôte : son binôme ${data.partner.pseudo} est éliminé avec lui.`
-      : `🚪 ${data.player.pseudo} a été exclu par l'hôte.`)
+      ? `🚪 ${what} : son binôme ${data.partner.pseudo} est éliminé avec lui.`
+      : `🚪 ${what}.`)
 }
 
 function askExclude(player) {
@@ -866,9 +989,12 @@ async function skipBlockedTurn() {
   skipping.value = true
   error.value = null
   try {
-    await gameService.skipTurn(gameId, myPlayerId.value)
+    // Le serveur refuse si la partie attend désormais autre chose (l'accusé
+    // vient de confirmer…) : sinon le passage frapperait le tour suivant.
+    await gameService.skipTurn(gameId, myPlayerId.value, blocker.value)
   } catch (e) {
     error.value = apiErrorMessage(e, 'Impossible de passer ce tour.')
+    if (e.response?.status === 409) resync()
   } finally {
     skipping.value = false
   }
@@ -888,6 +1014,10 @@ function handleCharacterVoteCast(data) {
   }
   acceptedPlayerIds.value = new Set(data.accepted_player_ids)
   changePlayerIds.value = new Set(data.change_player_ids ?? [])
+  // Vote conclu sans nouveau tirage : plus assez de personnages jouables (QA-18)
+  if (data.characters_kept) {
+    showNotice("Plus assez de personnages disponibles pour un nouveau tirage : chacun garde le sien.")
+  }
 }
 
 async function handleCharactersRedrawn(data) {
@@ -1621,14 +1751,18 @@ function backToHome() {
         <span class="info-banner__icon"><i class="fa-solid fa-dice"></i></span>
         <div class="info-banner__body">
           <p class="info-banner__title">
-            Prêts : <span class="vote-count">{{ acceptedPlayerIds.size }} / {{ players.length }}</span>
+            Prêts : <span class="vote-count">{{ acceptedPlayerIds.size }} / {{ votingPlayers.length }}</span>
           </p>
           <p class="info-banner__title vote-counter--change">
-            Demandes à changer : <span class="vote-count">{{ changePlayerIds.size }} / {{ players.length }}</span>
+            Demandes à changer : <span class="vote-count">{{ changePlayerIds.size }} / {{ votingPlayers.length }}</span>
           </p>
 
           <p v-if="isSpectator" class="info-banner__sub">
             Les joueurs vérifient qu'ils connaissent leur personnage. La partie démarre dès que tous ont accepté.
+          </p>
+
+          <p v-else-if="amEliminated" class="info-banner__sub">
+            Tu as été exclu de la partie : les autres finissent de choisir leur personnage.
           </p>
 
           <p v-else-if="amAccepted || amAskingChange" class="info-banner__sub">
@@ -1779,7 +1913,8 @@ function backToHome() {
               <template v-else-if="!afkBlocker.canSkip">
                 Il doit répondre : attends son retour, ou exclus-le.
               </template>
-              <template v-else>Tu es l'hôte : à toi de décider.</template>
+              <template v-else-if="isHost">Tu es l'hôte : à toi de décider.</template>
+              <template v-else>L'hôte ({{ hostPseudo }}) est absent : tu décides à sa place.</template>
             </p>
             <div class="afk-actions">
               <button
@@ -1805,16 +1940,65 @@ function backToHome() {
             </div>
           </template>
 
-          <p v-else class="info-banner__sub afk-hint">
-            <template v-if="afkBlocker.playerId === hostId">
-              C'est l'hôte : la partie attend son retour.
+          <p v-else class="info-banner__sub afk-hint">{{ decisionHint(afkBlocker.playerId) }}</p>
+        </div>
+      </div>
+
+      <!-- ── AU RALENTI : le joueur attendu est connecté mais ne joue plus (QA-10) ── -->
+      <div v-if="idleBlocker" class="info-banner info-banner--afk idle-banner" role="status">
+        <span class="info-banner__icon"><i class="fa-solid fa-hourglass-half"></i></span>
+        <div class="info-banner__body">
+          <p class="info-banner__title">Partie au ralenti</p>
+          <p class="info-banner__sub">
+            <strong>{{ idleBlocker.player.pseudo }}</strong> est connecté mais ne joue plus depuis
+            {{ formatDuration(idleBlocker.seconds) }}. {{ AFK_REASONS[idleBlocker.reason] }}.
+          </p>
+          <template v-if="idleBlocker.canExclude">
+            <p class="info-banner__sub afk-hint">Préviens-le, ou exclus-le de la partie.</p>
+            <div class="afk-actions">
+              <button
+                  type="button"
+                  class="cabinet-btn cabinet-btn--sm cabinet-btn--danger afk-exclude"
+                  :disabled="excluding"
+                  @click="askExclude(idleBlocker.player)"
+              >
+                <i class="fa-solid fa-door-open"></i>
+                Exclure
+              </button>
+            </div>
+          </template>
+          <p v-else class="info-banner__sub afk-hint">{{ decisionHint(idleBlocker.playerId) }}</p>
+        </div>
+      </div>
+
+      <!-- ── VOTE EN ATTENTE : un joueur qui doit voter est déconnecté (QA-02) ── -->
+      <div v-if="voteAbsentees.length" class="info-banner info-banner--afk vote-absent-banner" role="status">
+        <span class="info-banner__icon"><i class="fa-solid fa-pause"></i></span>
+        <div class="info-banner__body">
+          <p class="info-banner__title">Vote en attente</p>
+          <p v-for="a in voteAbsentees" :key="a.player.id" class="info-banner__sub vote-absent">
+            <span>
+              <strong>{{ a.player.pseudo }}</strong> est déconnecté depuis {{ formatDuration(a.seconds) }}
+              et n'a pas encore choisi.
+            </span>
+            <button
+                v-if="isDecider && a.player.id !== myPlayerId"
+                type="button"
+                class="cabinet-btn cabinet-btn--sm cabinet-btn--danger afk-exclude"
+                :disabled="a.waitLeft > 0 || excluding"
+                @click="askExclude(a.player)"
+            >
+              <i class="fa-solid fa-door-open"></i>
+              Exclure
+            </button>
+          </p>
+          <p class="info-banner__sub afk-hint">
+            <template v-if="!isDecider">{{ decisionHint(voteAbsentees[0].player.id) }}</template>
+            <template v-else-if="voteWaitLeft > 0">
+              Laisse-lui une chance de revenir : décision possible dans {{ voteWaitLeft }} s.
             </template>
-            <template v-else-if="afkBlocker.hostOffline">
-              L'hôte ({{ hostPseudo }}) est déconnecté lui aussi : en attente de leur retour.
-            </template>
-            <template v-else>
-              En attente de son retour, ou de la décision de l'hôte ({{ hostPseudo }}).
-            </template>
+            <template v-else-if="isHost">Tu es l'hôte : attends son retour, ou exclus-le pour commencer sans lui.</template>
+            <template v-else>L'hôte ({{ hostPseudo }}) est absent : tu décides à sa place.</template>
           </p>
         </div>
       </div>
@@ -2045,7 +2229,7 @@ function backToHome() {
             <div class="player-token__name">{{ player.pseudo }}</div>
             <div class="player-token__badges">
               <span v-if="player.id === myPlayerId" class="player-token__badge">moi</span>
-              <template v-if="votingCharacters">
+              <template v-if="votingCharacters && !eliminatedPlayerIds.has(player.id)">
                 <span v-if="acceptedPlayerIds.has(player.id)"
                       class="player-token__badge player-token__badge--active">✓ prêt</span>
                 <span v-else-if="changePlayerIds.has(player.id)"
@@ -2286,7 +2470,7 @@ function backToHome() {
               >
                 <!-- Rang -->
                 <span class="scoreboard-rank">
-            {{ i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `#${i+1}` }}
+            {{ rankLabel(scoreRanks[i]) }}
           </span>
 
                 <!-- Infos joueur -->
@@ -2298,7 +2482,7 @@ function backToHome() {
                 <!-- Stats détaillées -->
                 <div class="scoreboard-details">
                   <span class="stat-chip">⚔️ {{ stat.eliminations }} élim.</span>
-                  <span class="stat-chip">🛡️ {{ stat.rounds_survived }} rounds</span>
+                  <span class="stat-chip">🛡️ {{ stat.rounds_survived }} round{{ stat.rounds_survived > 1 ? 's' : '' }}</span>
                   <span v-if="stat.best_questions" class="stat-chip stat-chip-gold">
               ⭐ {{ stat.best_questions }} meilleure{{ stat.best_questions > 1 ? 's' : '' }} question{{ stat.best_questions > 1 ? 's' : '' }}
             </span>
@@ -2314,7 +2498,7 @@ function backToHome() {
                 </div>
 
                 <!-- Score total -->
-                <span class="scoreboard-score">{{ stat.score }} pts</span>
+                <span class="scoreboard-score">{{ pointsLabel(stat.score) }}</span>
               </div>
             </div>
 
@@ -2635,6 +2819,8 @@ function backToHome() {
       <QuickReactions :reactions="reactions" :player-id="myPlayerId" @send="sendReaction" />
 
     </template>
+
+    <ProfileSwitchModal v-model="switchedAway" :player="switchedPlayer" />
   </div>
 </template>
 
@@ -3234,6 +3420,15 @@ function backToHome() {
   flex-wrap: wrap;
   gap: 0.5rem;
   margin-top: 0.6rem;
+}
+
+/* Vote en attente : un absent par ligne, son bouton à côté */
+.vote-absent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  overflow-wrap: anywhere;
 }
 
 /* Connexion WebSocket coupée */

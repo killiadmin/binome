@@ -1,0 +1,36 @@
+{
+  "results": [
+    {
+      "ok": true,
+      "id": "R5",
+      "message": "mot de passe posé depuis le salon : ancienne connexion fermée, la page revient aussitôt avec son nouveau jeton",
+      "detail": {
+        "leaving": 1,
+        "retour": true
+      }
+    },
+    {
+      "ok": true,
+      "id": "R5",
+      "message": "après la pose du mot de passe, la page reçoit toujours les events du salon, sans erreur de connexion",
+      "detail": {
+        "pret_affiche": true,
+        "erreur": false
+      }
+    },
+    {
+      "ok": true,
+      "id": "JS",
+      "message": "aucune erreur JavaScript ni réponse 5xx dans les pages",
+      "detail": []
+    }
+  ],
+  "observations": [
+    {
+      "id": "JS",
+      "text": "vus depuis la page : aucun rejet ni exception non interceptés"
+    }
+  ],
+  "problems": [],
+  "shots": "/private/tmp/claude-501/s/222175658532/scratchpad/qa/shots-lot67"
+}

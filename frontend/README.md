@@ -43,7 +43,8 @@ src/
 │   │   └── ReactionEditor.vue     # Création d'un emoji : selfie / image → recadrage 128 px → nom (joueur ou admin)
 │   ├── player/
 │   │   ├── PlayerAvatar.vue       # Contenu d'un badge joueur : photo, sinon initiales
-│   │   └── AvatarEditor.vue       # Prise de vue / import → recadrage → envoi de sa photo
+│   │   ├── AvatarEditor.vue       # Prise de vue / import → recadrage → envoi de sa photo
+│   │   └── ProfileSwitchModal.vue # « Autre profil ouvert » : un autre onglet a changé de profil
 │   ├── room/
 │   │   └── JoinQrCode.vue         # QR code du salon → /rooms?code=XXXXXX sur l'IP LAN
 │   ├── chat/
@@ -86,6 +87,7 @@ src/
 │   ├── chatService.js          # Appels API chat commun (historique / envoi)
 │   ├── gameService.js          # Appels API partie
 │   ├── historyService.js       # Historique public + classement (aucune auth)
+│   ├── ranking.js              # Rangs partagés par les ex æquo (🥇🥇🥉), « 1 pt » / « 2 pts »
 │   └── roomService.js          # Appels API salon
 │
 ├── sockets/
@@ -221,6 +223,11 @@ Deux helpers complètent le singleton :
   Utilisé par les channels qui ne sont pas re-souscrits par la page appelante, comme le chat du hall.
 - `hasEcho()` — savoir si le singleton existe, pour éviter de rouvrir une connexion juste pour la fermer
   dans un `onUnmounted`.
+- `renewRealtimeToken()` — le jeton a changé sans changer de joueur (mot de passe posé :
+  `PasswordPromptModal`, `ProfilePage`). Le serveur ferme alors les connexions ouvertes avec
+  l'ancien jeton (code `4001`, audit QA-15) ; cette fonction rouvre aussitôt avec le nouveau en
+  gardant les canaux. Sans elle (autre appareil), le client attend 5 s avant de retenter, en
+  visiteur puisque son jeton est révoqué.
 
 **Autorisation** : faite par le serveur à chaque abonnement (mêmes règles qu'avant), sans
 requête HTTP séparée. Refus → callback `onError`.
@@ -309,11 +316,12 @@ La session du joueur est stockée dans `localStorage` sous la clé `session` :
 
 ```
 handleCreateGame() → saveSession()
-handleJoinGame()   → saveSession()
+handleJoinGame()   → saveSession()   (ou enterGame() : membre qui revient pendant la partie)
 handleStartGame()  → saveSession() (ajoute gameId)
-onGameStarted      → saveSession() (ajoute gameId)
+onGameStarted      → enterGame() → saveSession() (ajoute gameId)
 handleLeaveRoom()  → clearSession()
-onMounted          → restoreSession() → roomService.get() → initLobby()
+onMounted          → restoreSession() → roomService.get() → initLobby()   (ou enterGame() si partie en cours)
+onHere (salon)     → refreshRoom() → roomService.get()                   (à chaque (ré)abonnement)
 ```
 
 ### `restoreSession()`
@@ -325,10 +333,45 @@ et reconstruit la session à partir du salon / de la partie du profil
 Au `onMounted` de `RoomPage`, si une session existe :
 1. Appelle `GET /api/rooms/{roomId}` pour vérifier que la room existe encore
 2. Restaure le state Vue
-3. Appelle `resetEcho()` pour recréer l'instance avec le bon `playerId`
-4. Appelle `initLobby()` pour se reconnecter au channel WebSocket
+3. Si le salon a une partie en cours (`current_game_id`, lancée pendant une coupure) →
+   `enterGame()` : session avec `gameId`, puis `RoundPage` (comme à `game.started`)
+4. Sinon appelle `resetEcho()` pour recréer l'instance avec le bon `playerId`
+5. Puis `initLobby()` pour se reconnecter au channel WebSocket
 
 Si la room n'existe plus → `clearSession()`.
+
+**Rattrapage** (audit QA-01, QA-12) : les events manqués pendant une coupure ne sont pas rejoués.
+À chaque abonnement confirmé au salon (`onHere` : premier abonnement et réabonnement après
+reconnexion), `refreshRoom()` relit `GET /api/rooms/{roomId}` : partie lancée entre-temps →
+`enterGame()` ; plus membre → retour au hall ; sinon joueurs, hôte et réglages remis à jour.
+La présence n'est jamais prise dans les listes du serveur : `keepOnline()` garde celle de chacun.
+
+**Partie en cours à la reprise** (audit QA-17) : la fenêtre « Partie en cours » affiche
+`pendingGameCode`, pas `gameCode`, qui ferait afficher derrière elle un salon jamais chargé
+(« 0 / 12 joueurs ») : elle s'ouvre sur le fond de l'accueil.
+
+**Double envoi** (audit QA-11) : « Créer » et « Rejoindre » (`entering`) et « Prêt »
+(`readyPending`) n'envoient qu'une requête à la fois, boutons désactivés pendant l'envoi.
+« Prêt » envoie l'état voulu (`roomService.ready(roomId, playerId, ready)`) et applique la liste
+de la réponse (`keepOnline`) sans attendre `player.ready`.
+
+**Hôte absent du salon** (audit QA-09) : un `now` rafraîchi chaque seconde et `offlineAt` par
+joueur (posé au `leaving`, effacé au `here` / `joining`) donnent `awaySeconds`. Hôte absent depuis
+30 s, sans partie en cours : le premier membre connecté par ordre d'arrivée devient `delegateId`.
+`canLead` (hôte ou délégué) remplace `isHost` pour le lancement, les réglages, l'univers et le
+verrou. Le délégué ne peut « Retirer » qu'un membre absent depuis 30 s (`canKick`), l'hôte compris :
+`player.kicked` porte alors `new_host_id` et la session est réenregistrée. `startBlockedReason`
+signale aussi un membre hors ligne (le serveur refuse le lancement, 409).
+
+**Abandonner** (audit QA-08) : la fenêtre « Partie en cours » demande confirmation
+(`confirmingAbandon`), puis `gameService.excludePlayer(gameId, playerId, playerId)` : le joueur
+s'exclut lui-même, son binôme est éliminé avec lui. 404 / 409 (partie finie ou déjà exclu) valent
+abandon fait ; une autre erreur s'affiche (`abandonError`) et la session est gardée.
+
+**Page quittée pendant le chargement** (audit QA-07) : `restoreSession()` et le `onMounted` de
+`RoundPage` sont asynchrones. Un drapeau `disposed` (posé par `onUnmounted`) est relu après chaque
+`await` : une page déjà quittée ne s'abonne plus (sinon l'abonnement survivait à la page et le
+joueur restait « en ligne » pour le serveur).
 
 ---
 
@@ -339,6 +382,12 @@ Si la room n'existe plus → `clearSession()`.
   Exporte `isLoggedIn`, `isAdminProfile`, `profilePlayer`, `setProfile()`, `updateProfilePlayer()`,
   `logout()` (qui reverrouille aussi l'accès admin). `api.js` envoie le jeton dans l'en-tête
   `X-Profile-Token` sur toutes les requêtes.
+- **Autre onglet, autre profil** (audit QA-20) : la clé `profile` est commune aux onglets du
+  navigateur ; `profile.js` suit l'événement `storage` et publie `profileSwitch`
+  (`{ from, at }`) quand le profil change ou disparaît ailleurs. `RoomPage` et `RoundPage` (hors
+  partie terminée) qui jouaient sous `from` coupent alors leur WebSocket (`resetEcho()`, le joueur
+  passe hors ligne pour les autres) et ouvrent `ProfileSwitchModal` (non refermable) :
+  « Reprendre en tant que X » (`logout()` puis `/connexion?pseudo=X`) ou « Retour à l'accueil ».
 - `services/profileService.js` — `POST /profile/login`, `GET|PATCH /profile`,
   `PUT|DELETE /profile/password`, `POST /profile/password-prompt`.
 - `services/gameSession.js` — lecture / reprise de la session de jeu (`resumeFromProfile`).
@@ -398,11 +447,12 @@ Page principale du lobby. Gère :
 
 | Event reçu | Action dans le state |
 |---|---|
-| `player.joined` | `players.value = data.players` |
-| `player.ready` | `players.value = data.players` |
+| `player.joined` | `keepOnline(data.players)` (liste du serveur, présence gardée) |
+| `player.ready` | `keepOnline(data.players)` |
 | `room.settings.updated` | `gameMode` / `cosmosId` mis à jour chez tous les joueurs |
-| `player.left` | `players.value = data.players` + update `hostId` si transfert |
-| `game.started` | Redirect vers `RoundPage` avec `gameId` (payload : `players[]` à plat + `has_orphan`, jamais les binômes) |
+| `player.left` | `keepOnline(data.players)` + update `hostId` si transfert |
+| `player.kicked` | retrait du joueur ; `new_host_id` (délégué qui a retiré l'hôte absent) → `hostId` |
+| `game.started` | `enterGame()` : redirect vers `RoundPage` avec `gameId` (payload : `players[]` à plat + `has_orphan`, jamais les binômes) |
 
 #### Photo de profil
 
@@ -517,17 +567,40 @@ Page de jeu principale. Gère :
   `offlineSince` (badge « hors ligne »). Un `leaving` n'est pris en compte qu'après 3 s
   (`LEAVE_GRACE_MS`) : un rechargement de page produit un leaving immédiatement suivi d'un joining.
 - **Partie en pause** : `blocker` (miroir de `ActionService::findBlocker`) + `afkBlocker` →
-  bannière « Partie en pause » quand le joueur attendu est hors ligne. **Seul l'hôte**
-  (`host_id` de `GET /games/{game}`) voit les boutons, actifs après `AFK_GRACE_SECONDS` (30 s) :
-  « Passer son tour » (absent quand le joueur doit répondre à une question — une réponse est
-  obligatoire) et « Exclure » (modale de confirmation). Les autres voient « en attente de son
-  retour ou de la décision de l'hôte », ou « la partie attend son retour » si c'est l'hôte qui
-  est parti. Le serveur revérifie la présence dans sa propre table de présence.
+  bannière « Partie en pause » quand le joueur attendu est hors ligne. **Seul celui qui décide**
+  (`isDecider` : l'hôte, `host_id` de `GET /games/{game}`, ou son délégué) voit les boutons,
+  actifs après `AFK_GRACE_SECONDS` (30 s) : « Passer son tour » (absent quand le joueur doit
+  répondre à une question — une réponse est obligatoire) et « Exclure » (modale de confirmation).
+  Les autres voient « en attente de son retour ou de la décision de l'hôte » (`decisionHint`).
+  Le serveur revérifie la présence et les 30 s dans sa propre table de présence
+  (`Hub::offline_for`, `common::AFK_GRACE_SECONDS`) : trop tôt → `409` « X vient de se
+  déconnecter : attends encore n s ». Le `offlineSince` du front (reçu du `leaving`, + 3 s de
+  grâce) n'est jamais en avance sur la mesure du serveur, sauf juste après un redémarrage.
+- **Hôte absent** (audit QA-04) : hors ligne depuis `HOST_GRACE_SECONDS` (30 s,
+  `offlineSeconds`), le premier joueur connecté et non exclu de `players[]` (ordre de passage)
+  devient `delegateId` et décide à sa place. Il rend la main dès que l'hôte revient.
+- **Joueur connecté inactif** (audit QA-10) : `idleBlocker`, bannière « Partie au ralenti » quand
+  l'action attendue (tour, réponse, confirmation) dure depuis `INACTIVE_SECONDS` (3 min,
+  `created_at` de l'action en attente, sinon l'instant où la page a vu ce blocage :
+  `blockerSeen`) ; « Exclure » pour celui qui décide. Le serveur mesure lui-même le délai.
+- **Vote avec un absent** (audit QA-02) : `votingPlayers` (joueurs non éliminés) sert de
+  dénominateur aux compteurs du vote ; `voteAbsentees` liste les votants hors ligne, avec
+  « Exclure » au bout de 30 s (`voteWaitLeft`). Le vote se conclut sans l'exclu ; un exclu (ou
+  son binôme) ne vote plus et voit un message dédié.
+- **Vote conclu sans retirage** (audit QA-18) : `character.vote.cast` avec `characters_kept: true`
+  → avis « Plus assez de personnages disponibles pour un nouveau tirage : chacun garde le sien. »
+  (le catalogue a rétréci pendant le vote, le round 1 démarre avec les personnages tirés).
+  « Passer » envoie le blocage affiché (`blocker` : `reason`, `playerId`, `actionId` →
+  `expected_*`) : si la partie attend autre chose entre-temps (l'accusé vient de confirmer), le
+  serveur refuse (`409`) et la page se resynchronise, au lieu de sauter le tour suivant (QA-05).
 - **Exclusion** (`player.excluded`) : l'exclu et son binôme passent éliminés (badge « 🚪 exclu »),
   l'action annulée (`cancelled_action_id`) est retirée de l'historique et son auteur peut rejouer.
 - **Reconnexion** : `onConnectionChange()` (useReverb) affiche « Connexion perdue » et, au retour
   à `connected`, appelle `resync()` → `loadGameState()` (même fonction que le chargement initial :
-  actions, round, `hasPlayed`, modales en attente via `restorePendingPrompts()`). Même resync au
+  actions, round, `hasPlayed`, modales en attente via `restorePendingPrompts()`). Même resync à
+  chaque abonnement confirmé à `game.{id}` (`handleHere`, premier compris : une question posée
+  entre la lecture de l'état et l'abonnement ouvrait sinon jamais sa fenêtre, audit QA-06) ; une
+  resync demandée pendant qu'une autre tourne est rejouée ensuite (`resyncAgain`). Même resync au
   retour sur l'onglet après plus de 3 s masqué (`visibilitychange`, téléphone verrouillé) et sur
   `pageshow` (bfcache). `resync()` réessaie 3 fois (réseau pas encore revenu au réveil). Bouton
   **Rafraîchir** (à côté du bloc-notes) : `resync()` à la demande, ou vrai rechargement si la socket
@@ -561,6 +634,9 @@ Page de jeu principale. Gère :
   / `avatar_url`, avec repli sur le payload `GameEnded` si le récap n'a pas pu être chargé.
 - Le récap liste aussi les exclusions (`recap.exclusions`) et le tableau des scores affiche
   « 🚪 Exclu » (score 0).
+- **Rangs** (audit QA-19) : le tableau des scores (`scoreRanks`) et le texte « Partager » de
+  `GameRecap` passent par `services/ranking.js` (`sharedRanks`, `rankLabel`) : les ex æquo
+  partagent leur rang (1, 1, 3), comme au classement ; `pointsLabel` écrit « 1 pt », « 2 pts ».
 
 #### Orphelin (nombre de joueurs impair)
 

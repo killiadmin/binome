@@ -3,6 +3,7 @@ import {ref} from 'vue'
 import {BModal, BFormInput} from 'bootstrap-vue-next'
 import {profileService} from '../../services/profileService'
 import {setProfile, updateProfilePlayer} from '../../services/profile'
+import {renewRealtimeToken} from '../../sockets/useReverb'
 
 // Proposée une seule fois par profil (players.password_prompted côté serveur),
 // juste après la première création / arrivée dans un salon. Toute fermeture
@@ -30,6 +31,8 @@ async function protect() {
   try {
     const {data} = await profileService.setPassword(password.value)
     setProfile(data.token, data.player)
+    // Le serveur vient de fermer les connexions temps réel ouvertes avec l'ancien jeton
+    renewRealtimeToken()
     saved = true
     show.value = false
   } catch (e) {

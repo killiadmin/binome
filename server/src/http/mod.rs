@@ -48,6 +48,7 @@ impl AppState {
             match f {
                 Followup::ExpireCardDraw { action_id, deadline } => timers::schedule_card_expiry(self.clone(), action_id, &deadline),
                 Followup::Evict { channel, player_id } => self.hub.evict(&channel, player_id),
+                Followup::Disconnect { player_id } => self.hub.disconnect(player_id),
             }
         }
         (out.status, Json(out.body)).into_response()
@@ -189,13 +190,13 @@ async fn rooms_show(State(st): State<AppState>, Path(p): Params) -> Response {
     st.read(move |c, env| rooms::show(c, env, id(&p, "room")?)).await
 }
 async fn rooms_settings(State(st): State<AppState>, Path(p): Params, input: Input) -> Response {
-    st.write(move |tx, _| rooms::settings(tx, id(&p, "room")?, &input)).await
+    st.write(move |tx, env| rooms::settings(tx, env, id(&p, "room")?, &input)).await
 }
 async fn rooms_ready(State(st): State<AppState>, Path(p): Params, input: Input) -> Response {
     st.write(move |tx, env| rooms::ready(tx, env, id(&p, "room")?, &input)).await
 }
 async fn rooms_lock(State(st): State<AppState>, Path(p): Params, input: Input) -> Response {
-    st.write(move |tx, _| rooms::lock(tx, id(&p, "room")?, &input)).await
+    st.write(move |tx, env| rooms::lock(tx, env, id(&p, "room")?, &input)).await
 }
 async fn rooms_kick(State(st): State<AppState>, Path(p): Params, input: Input) -> Response {
     st.write(move |tx, env| rooms::kick(tx, env, id(&p, "room")?, id(&p, "player")?, &input)).await

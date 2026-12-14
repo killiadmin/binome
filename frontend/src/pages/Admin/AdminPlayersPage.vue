@@ -243,7 +243,7 @@ onMounted(loadPlayers)
             <div class="player-meta">
               <span><i class="fa-solid fa-gamepad"></i> {{ p.games_count }} partie{{ p.games_count > 1 ? 's' : '' }}</span>
               <span><i class="fa-solid fa-trophy"></i> {{ p.wins }}</span>
-              <span><i class="fa-solid fa-star"></i> {{ p.score }} pts</span>
+              <span><i class="fa-solid fa-star"></i> {{ p.score }} pt{{ p.score > 1 ? 's' : '' }}</span>
               <span title="Création du profil"><i class="fa-solid fa-calendar"></i> {{ fmtDate(p.created_at) }}</span>
             </div>
             <div class="player-seen" :title="p.is_online ? 'Connecté en ce moment' : 'Dernière connexion'">

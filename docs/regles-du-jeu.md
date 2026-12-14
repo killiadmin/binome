@@ -13,9 +13,12 @@ Deviner le personnage secret des autres joueurs avant que son propre binome soit
 - Nombre de joueurs : **de 3 à 12**, pair ou impair (`MIN_PLAYERS` / `MAX_PLAYERS`,
   `server/src/services/common.rs`, repris par `frontend/src/services/roomService.js`). Un salon
   a de 3 à 12 places (`rooms.max_players`, 12 par défaut) ; la partie se lance dès 3 joueurs
-  prêts. À 3, un binôme affronte l'orphelin.
+  prêts **et connectés** (un absent bloquerait le vote des personnages : voir « Vote des
+  personnages »). À 3, un binôme affronte l'orphelin.
 - **Seuls les joueurs présents au lancement jouent** : une fois la partie en cours,
-  `POST /rooms/join` est refusé (`409` « La partie a déjà commencé… »), même salon ouvert.
+  `POST /rooms/join` est refusé à un nouveau venu (`409` « La partie a déjà commencé… »), même
+  salon ouvert. Un membre du salon qui retape son code y retrouve sa place (voir « Revenir
+  dans son salon »).
 - Au début de chaque partie, chaque joueur reçoit un **personnage secret** tiré d'un univers (ex : Disney, Marvel…)
 - Les joueurs sont regroupés en **binomes** de 2 personnes partageant le même univers, **à leur insu**
 - Chaque personnage possède **3 mots interdits**
@@ -75,7 +78,13 @@ tous n'ont pas voté** (`binome_player.character_vote` : `null` | `accepted` | `
 - **Au moins une demande de changement** → binomes, univers et personnages sont **retirés pour
   tout le monde** (`games.draw_number` + 1) et chacun revote. Les personnages refusés sont notés
   dans `games.rejected_character_ids` et écartés des tirages suivants — sauf si le catalogue ne
-  suffit plus sans eux, auquel cas on tire sur tous les personnages.
+  suffit plus sans eux, auquel cas on tire sur tous les personnages. **Si aucun tirage n'est
+  possible** (l'administrateur a désactivé des binômes pendant le vote et il ne reste plus assez
+  d'univers jouables), le vote se conclut quand même : chacun **garde son personnage**, le round 1
+  démarre, la demande n'est pas décomptée et `character.vote.cast` porte `characters_kept: true`
+  (le front l'annonce : « Plus assez de personnages disponibles pour un nouveau tirage : chacun
+  garde le sien. »). Avant, le dernier vote était refusé (`422`) et la partie restait bloquée
+  (audit QA-18, lot 8).
 - **Tous ont accepté** → `games.characters_confirmed_at` est renseigné et le round 1 est créé.
 - Un vote est définitif pour le tirage en cours.
 - Chaque joueur dispose d'au plus **2 demandes de changement par partie**
@@ -86,8 +95,19 @@ tous n'ont pas voté** (`binome_player.character_vote` : `null` | `accepted` | `
   autre joueur demande à changer, auquel cas il est retiré comme tout le monde. Le compteur
   restant est public : `players[].character_changes_left` (+ `max_character_changes`) dans
   `GET /games/{game}`, `character_changes_left[]` dans `characters.redrawn`.
-- Tant que le vote dure, il n'existe aucun round : personne ne peut jouer, et l'hôte ne peut
-  ni passer un tour ni exclure (`409`). Un joueur déconnecté bloque donc le vote jusqu'à son retour.
+- Tant que le vote dure, il n'existe aucun round : personne ne peut jouer, ni passer un tour
+  (`409`). Pour qu'un absent ne bloque pas le vote (audit QA-02, lot 5, décision du
+  propriétaire) :
+  - **le lancement est refusé** (`409` « X est hors ligne : attends son retour, ou retire-le du
+    salon. ») tant qu'un membre du salon n'est pas connecté à `room.{id}` ;
+  - pendant le vote, l'hôte (ou son délégué, voir plus bas) peut **exclure un joueur hors ligne**
+    (bandeau « Vote en attente », après 30 s d'absence vérifiées par le serveur, voir plus bas),
+    avec la règle d'exclusion habituelle : son
+    binôme est éliminé avec lui. Seuls les joueurs encore en jeu votent : si l'exclu était le
+    dernier attendu, le vote se conclut aussitôt (`round.started` ou `characters.redrawn`).
+    Un retirage ne concerne que les joueurs encore en jeu : le binôme exclu reste tel quel
+    (exclu, 0 point) et son univers n'est pas redonné (`game::redraw`). Un joueur connecté qui ne
+    vote pas, lui, n'est pas excluable pendant le vote.
 
 ### Déroulement
 - Les joueurs jouent **chacun leur tour**, dans le même ordre à chaque round
@@ -131,6 +151,10 @@ tous n'ont pas voté** (`binome_player.character_vote` : `null` | `accepted` | `
 - Bonus de score : **+5 pour une victoire avec l'équipe intacte** — donc pour un binome complet
   ou pour l'orphelin — et **+3 pour un rescapé** qui gagne seul (sinon il pouvait finir à égalité
   avec des perdants). Constantes `WIN_BONUS_INTACT` / `WIN_BONUS_SURVIVOR` (`server/src/services/score.rs`).
+- **Écran de fin** : les joueurs sont classés par score et les **ex æquo partagent leur rang**
+  (deux premiers à égalité → 🥇 🥇 🥉), dans le tableau comme dans le texte « Partager » — même
+  règle que le classement général. « 1 pt », « 2 pts » (audit QA-19 et O9, lot 8 ; avant, le rang
+  suivait la position dans la liste).
 
 ### Joueurs éliminés (options de l'hôte, actives par défaut)
 Réglées dans le lobby (`PATCH /rooms/{room}/settings` : `reveal_to_eliminated`, `best_question_vote`) :
@@ -151,8 +175,36 @@ Réglées dans le lobby (`PATCH /rooms/{room}/settings` : `reveal_to_eliminated`
 La partie est **en pause** quand le joueur qu'elle attend est hors ligne (le joueur dont c'est le
 tour, la cible d'une question ou d'une accusation en attente, ou le questionneur qui doit tirer sa
 carte). Un autre joueur déconnecté ne bloque rien tant que ce n'est pas à lui. **Seul l'hôte**
-(`rooms.created_by`) peut débloquer ; si c'est lui qui est déconnecté, la partie attend son retour.
-Le front n'affiche les boutons qu'après 30 s de déconnexion.
+(`rooms.created_by`), ou son délégué s'il est absent (ci-dessous), peut débloquer, et seulement
+quand le joueur attendu est absent depuis au moins **30 s** (`common::AFK_GRACE_SECONDS`) : passer
+son tour ou l'exclure avant renvoie `409` « X vient de se déconnecter : attends encore n s, il
+revient peut-être. ». La durée est mesurée **par le serveur**, comme celle de l'hôte
+(`Hub::offline_for`) ; après un redémarrage du serveur, elle part du redémarrage. Le front
+n'affiche les boutons qu'une fois ce délai écoulé. Avant le lot 8 de l'audit (observation O7), le
+délai n'existait que dans le front : un appel direct pouvait exclure un joueur dont la connexion
+venait de sauter.
+
+**Hôte absent : un délégué décide à sa place** (audit QA-04, lot 5). Si l'hôte est absent de
+`game.{id}` depuis au moins 30 s (`common::HOST_GRACE_SECONDS`, durée mesurée **par le serveur** :
+le hub retient l'instant de chaque départ, `Hub::offline_for`), le **premier joueur connecté, non
+exclu, dans l'ordre de passage** (ids croissants, l'ordre de la liste des joueurs) peut passer un
+tour et exclure exactement comme l'hôte (`play::assert_decider`). L'hôte garde son titre et
+reprend la main dès son retour ; les autres joueurs reçoivent `409` « L'hôte est absent : c'est X
+qui décide à sa place. ». Corriger une réponse (oui ⇄ non) reste réservé à l'hôte.
+`turn.skipped.skipped_by` et `player.excluded.excluded_by` disent qui a décidé.
+
+**Joueur connecté mais inactif** (audit QA-10, lot 5) : si la partie attend depuis **3 minutes**
+(`play::INACTIVE_SECONDS`) un joueur pourtant connecté (téléphone posé, page ouverte), l'hôte ou
+son délégué peut **l'exclure** (pas passer son tour). Le délai part de la question ou de
+l'accusation en attente, ou du début de son tour (dernier mouvement du round). Avant, `409` avec
+le temps restant ; un joueur connecté que la partie n'attend pas n'est jamais excluable. Le front
+affiche alors le bandeau « Partie au ralenti ».
+
+**Quitter la partie** (audit QA-08, lot 5) : un joueur peut s'exclure lui-même
+(`POST /games/{game}/players/{moi}/exclude`, à tout moment, vote compris), avec les conséquences
+d'une exclusion (binôme éliminé, 0 point). C'est ce que fait « Abandonner » dans la fenêtre
+« Partie en cours », après confirmation ; avant, le bouton ne faisait qu'oublier la partie sur
+l'appareil, et la partie attendait toujours le joueur.
 
 **Passer son tour** (`POST /games/{game}/skip-turn`) :
 
@@ -160,7 +212,7 @@ Le front n'affiche les boutons qu'après 30 s de déconnexion.
 |---|---|---|
 | Le joueur dont c'est le tour n'a rien joué | `turn` | Le tour passe, **aucune action** enregistrée |
 | La cible d'une accusation n'a pas confirmé | `accusation` | Le **serveur tranche** : nom proposé == vrai personnage (insensible casse / accents / espaces) ; sinon un accusé n'aurait qu'à se déconnecter pour s'en tirer |
-| La cible d'une question n'a pas répondu | — | **Refusé (`409`)** : une question attend toujours sa réponse. Attendre le retour du joueur, ou l'exclure |
+| La cible d'une question n'a pas répondu | — | **Refusé (`409`)** : une question attend toujours sa réponse. Attendre le retour du joueur, ou l'exclure (connecté : après 3 minutes) |
 | Le questionneur doit tirer sa carte (« Je ne sais pas ») | `draw` | La carte est **perdue**, le tour avance (de toute façon automatique au bout de 30 s) |
 
 **Exclure** (`POST /games/{game}/players/{player}/exclude`) :
@@ -174,9 +226,22 @@ Le front n'affiche les boutons qu'après 30 s de déconnexion.
 - L'exclusion peut terminer la partie ; l'event `player.excluded` et `recap.exclusions` en rendent compte.
 
 Dans les deux cas, le serveur vérifie dans sa table de présence (en mémoire) que le joueur visé
-est bien hors ligne : connecté → `409`. Les mises à jour sont **conditionnelles** : si la cible
+est bien hors ligne : connecté → `409` (sauf exclusion d'un joueur inactif depuis 3 minutes,
+ci-dessus). Les mises à jour sont **conditionnelles** : si la cible
 répond pile au moment où l'hôte passe son tour, un seul des deux l'emporte et le round n'avance
-qu'une fois (implémentation : `server/src/services/play.rs`).
+qu'une fois (implémentation : `server/src/services/play.rs`). Pour cela, « Passer » transmet ce
+que l'hôte voyait : `expected_reason` (`turn` | `accusation` | `draw` | `answer`),
+`expected_player_id` et `expected_action_id` (null pour `turn`). Si la partie attend autre chose au
+moment du traitement (l'accusé vient de confirmer et c'est maintenant son tour…) → `409` « La
+partie a changé entre-temps » : sans cette précaution, le passage frappait le blocage suivant et
+le tour avançait deux fois (audit QA-05). Sans ces champs (ancien front), comportement d'avant.
+
+**Fin de partie unique** : une fois la partie close (fin normale, exclusion, arrêt par
+l'administrateur), une réponse ou une confirmation restée en attente est refusée (`409` « La
+partie est terminée. »). La fin elle-même ne se produit qu'une fois (`play::end_game` ne touche
+qu'une partie `in_progress`) et `game_stats` a un index unique (`game_id`, `player_pseudo`),
+migration 13 : avant, une confirmation tardive pouvait terminer la partie une seconde fois
+(second `game.ended`, scores comptés deux fois au classement, audit QA-03).
 
 ### Fin de partie décidée par l'administrateur
 
@@ -196,13 +261,13 @@ partie `in_progress` seulement, vote des personnages compris ; sinon `409`) :
 
 ### Modération du salon par l'hôte : verrou et exclusion
 
-Depuis le lobby, l'hôte (et lui seul, `403` sinon) dispose de deux outils :
+Depuis le lobby, l'hôte (et lui seul, `403` sinon, sauf délégation ci-dessous) dispose de deux outils :
 
 - **Verrouiller le salon** (`PATCH /rooms/{room}/lock`, `{ player_id, is_locked }`, colonne
   `rooms.is_locked` présente depuis le schéma initial) : tant qu'il est verrouillé,
   `POST /rooms/join` est refusé (`403` « Ce salon est verrouillé… »). Les membres restent, la
-  partie peut être lancée ; un joueur qui recharge sa page ou se reconnecte n'est pas concerné
-  (il ne repasse pas par `join`). L'état est diffusé par `room.lock.updated` et renvoyé par
+  partie peut être lancée ; un joueur qui recharge sa page, se reconnecte ou retape le code de
+  son salon n'est pas concerné (il en est déjà membre). L'état est diffusé par `room.lock.updated` et renvoyé par
   `GET /rooms/{room}` (`is_locked`). Le verrou est gardé si l'hôte change.
 - **Exclure un joueur** (`POST /rooms/{room}/players/{player}/kick`, `{ player_id }`) : il est
   retiré du salon (son profil, lui, est gardé). Tout le salon reçoit `player.kicked` (l'exclu
@@ -213,11 +278,29 @@ Depuis le lobby, l'hôte (et lui seul, `403` sinon) dispose de deux outils :
   pour un joueur indésirable, l'hôte exclut **et** verrouille (bouton « Exclure et verrouiller »).
   Refusé (`409`) pour soi-même, pour un joueur absent du salon, et pour un joueur qui a une place
   dans la partie en cours : celui-là s'exclut depuis la partie s'il est déconnecté (ci-dessus).
+  Un joueur qui **quitte** le salon, ou qu'un administrateur en retire, est désabonné de la même
+  façon (audit QA, QA-14).
+
+**Hôte absent du salon** (audit QA-09, lot 5) : hors partie, si l'hôte est absent de `room.{id}`
+depuis au moins 30 s (mesuré par le serveur), le **premier membre connecté dans l'ordre
+d'arrivée** mène le salon à sa place (`rooms::assert_leader`) : réglages, verrou, lancement, et
+**retrait des absents** — seulement un membre hors ligne depuis 30 s, l'hôte compris (`403`
+« X est connecté : seul l'hôte peut le retirer du salon. » sinon). Retirer l'hôte absent lui
+donne le titre, comme quand l'hôte quitte le salon (`player.kicked.new_host_id`) ; l'absent peut
+revenir avec le code, sauf si le salon est verrouillé. Le lancement exigeant tout le monde
+connecté, c'est ainsi qu'un salon dont l'hôte est parti peut encore jouer. Le front affiche au
+délégué « L'hôte (X) est hors ligne : tu peux régler la partie, verrouiller le salon, retirer les
+absents et lancer à sa place. ».
+
+**Double création** (audit QA-11, A6/H6, lot 5) : la même demande de création reçue deux fois en
+5 s (même joueur, mêmes réglages, salon où il est encore seul, sans partie) renvoie le salon déjà
+créé (`201`, même corps) au lieu d'en ouvrir un second. Au-delà, un joueur peut toujours être
+membre de plusieurs salons.
 
 ### Pas de spectateurs (2026-11-21)
 
-On ne peut plus rejoindre un salon dont la partie est lancée (`409` sur `POST /rooms/join`) :
-tous les membres du salon ont donc une place dans la partie, et un joueur assis ne peut pas
+On ne peut plus rejoindre un salon dont la partie est lancée (`409` sur `POST /rooms/join`, sauf
+pour un membre qui revient) : tous les membres du salon ont donc une place dans la partie, et un joueur assis ne peut pas
 quitter le salon avant la fin. Les éliminés continuent de suivre la partie (ce sont des joueurs).
 Le serveur garde le chemin « membre du salon sans place » (canal `game.{id}`, réactions, mots
 montrés après un tirage, `room_game_id` de `/profile/current`, page de partie côté front) :
@@ -314,7 +397,10 @@ s'il est protégé. L'onglet **Profil** n'apparaît qu'une fois connecté.
 - **Public ou protégé** : un profil est public par défaut (n'importe qui peut s'y connecter
   avec le pseudo seul). Son propriétaire peut le protéger par un mot de passe (6 caractères
   minimum) depuis l'onglet Profil, le changer ou le retirer (l'actuel est alors exigé). Poser ou
-  changer le mot de passe déconnecte les autres appareils connectés à ce profil.
+  changer le mot de passe déconnecte les autres appareils connectés à ce profil : leurs requêtes
+  sont refusées (`401`) et le serveur ferme leurs connexions temps réel (code `4001`) ; l'appareil
+  qui l'a posé se reconnecte aussitôt avec son nouveau jeton. Un profil effacé est déconnecté de
+  la même façon.
 - **Connexion automatique** : créer ou rejoindre un salon en tapant un pseudo connecte à ce
   profil. Si le profil n'est pas protégé et que la question n'a jamais été posée, on propose
   **une seule fois** de le protéger (le refus est mémorisé en base).
@@ -331,6 +417,24 @@ s'il est protégé. L'onglet **Profil** n'apparaît qu'une fois connecté.
   le salon : sans cette règle, le profil renverrait vers le salon d'une partie finie.
   Un profil **public** déjà connecté sur un autre appareil est refusé (pas de prise de contrôle
   d'un joueur en pleine partie) ; un profil protégé, ouvert avec son mot de passe, est accepté.
+- **Pseudo** : 2 à 20 caractères, **sans caractère invisible** (espace sans chasse, marque de
+  direction, caractère de remplissage…) : refusé (`422`) à la création, à l'arrivée, à la
+  connexion et au renommage, sinon deux joueurs s'afficheraient à l'identique. Les emojis
+  composés (👩‍💻, ❤️) restent admis (audit QA, QA-16).
+- **Un seul profil par navigateur** : les onglets d'un même navigateur partagent la session
+  (`localStorage`). Si un autre onglet ouvre un autre profil, ou se déconnecte, une page de salon
+  ou de partie ouverte sous l'ancien profil le détecte (`profileSwitch`, événement `storage`) :
+  elle ferme sa connexion temps réel (l'ancien profil apparaît **hors ligne** aux autres au lieu
+  d'y rester connecté sans pouvoir jouer) et affiche « Autre profil ouvert » avec deux choix :
+  « Reprendre en tant que X » (déconnecte le profil courant de ce navigateur et ouvre la
+  connexion avec le pseudo X prérempli) ou « Retour à l'accueil » (audit QA-20, lot 8).
+- **Revenir dans son salon** : un membre qui retape le code de son salon (session locale perdue,
+  retour à l'accueil après une partie) y retrouve sa place — `200` « Tu es de retour dans le
+  salon. », sans nouvel event `player.joined` —, même salon verrouillé, complet ou en partie
+  (la page l'emmène alors dans la partie). Mêmes contrôles qu'une arrivée : pseudo protégé,
+  pseudo déjà connecté ailleurs (audit QA, QA-13).
+- **« Prêt »** : le front envoie l'état voulu (`ready: true | false`) ; un envoi répété (double
+  appui) ne défait donc pas le premier. Sans ce champ, la route bascule l'état (audit QA, QA-11).
 - **Changer de pseudo** : depuis l'onglet Profil, hors de tout salon. Photo, statistiques,
   classement et emojis créés suivent le profil. Refusé si le pseudo est pris ou a déjà un
   historique de parties.

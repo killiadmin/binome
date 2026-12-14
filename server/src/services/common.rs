@@ -43,6 +43,33 @@ pub fn brief(p: &Player) -> Value {
     json!({ "id": p.id, "pseudo": p.pseudo })
 }
 
+// ─── Hôte absent : délégation (audit QA-04 / QA-09) ─────────────────────────
+
+/// Absence de l'hôte (sur le canal de présence concerné) au-delà de laquelle un
+/// autre joueur décide à sa place. Même délai que l'affichage des boutons pour
+/// un joueur déconnecté.
+pub const HOST_GRACE_SECONDS: u64 = 30;
+
+/// Absence d'un joueur (canal de la partie) avant qu'on puisse passer son tour ou
+/// l'exclure : un rechargement de page ou une micro-coupure ne suffit pas. Mesurée
+/// par le serveur (audit QA, observation O7), comme la délégation ; le front
+/// n'affiche les boutons qu'au bout du même délai.
+pub const AFK_GRACE_SECONDS: u64 = 30;
+
+/// Qui décide à la place de l'hôte : quand l'hôte est absent de `channel` depuis
+/// au moins [`HOST_GRACE_SECONDS`] (ou qu'il n'y en a plus), le premier des
+/// `candidates` connecté à `channel`. `None` tant que l'hôte est là ou vient de
+/// partir. L'hôte garde son titre : il reprend la main dès son retour.
+pub fn host_delegate(env: &Env, channel: &str, host_id: Option<i64>, candidates: &[i64]) -> Option<i64> {
+    if let Some(host) = host_id {
+        let away = env.hub.offline_for(channel, host)?;
+        if away < std::time::Duration::from_secs(HOST_GRACE_SECONDS) {
+            return None;
+        }
+    }
+    candidates.iter().copied().find(|&id| Some(id) != host_id && env.hub.is_online(channel, id))
+}
+
 // ─── Salons ─────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]

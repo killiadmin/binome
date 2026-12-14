@@ -1,0 +1,48 @@
+{
+  "target": "http://127.0.0.1:18101/binome",
+  "tag": "rsibj",
+  "timings": {
+    "attribution": 0.276,
+    "misc": 0.011
+  },
+  "checks": [
+    {
+      "ok": true,
+      "message": "jeton admin : 64 caractères hexadécimaux"
+    },
+    {
+      "ok": true,
+      "message": "B1 attribution correcte sur 6 parties (3 à 12 joueurs) : sans doublon, univers distincts, même niveau, orphelin si impair",
+      "detail": []
+    },
+    {
+      "ok": true,
+      "message": "D7 changer de pseudo en étant dans un salon → 409"
+    },
+    {
+      "ok": true,
+      "message": "D7 changer de pseudo en étant dans un salon : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "D7 même pseudo à la casse près : même joueur",
+      "detail": {
+        "status": 200,
+        "ids": [
+          939,
+          939
+        ]
+      }
+    }
+  ],
+  "observations": [
+    {
+      "id": "B2",
+      "text": "aucun cosmos assez petit dans la base de test : non joué"
+    }
+  ],
+  "cleanup": {
+    "games": 6,
+    "players": 41
+  }
+}

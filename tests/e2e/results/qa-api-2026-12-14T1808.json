@@ -1,0 +1,259 @@
+{
+  "target": "http://127.0.0.1:18101/binome",
+  "tag": "7ledg",
+  "timings": {
+    "gaps": 36.114,
+    "catalog": 1.778
+  },
+  "checks": [
+    {
+      "ok": true,
+      "message": "jeton admin : 64 caractères hexadécimaux"
+    },
+    {
+      "ok": true,
+      "message": "E3 égalité au score : les ex æquo partagent leur rang au classement, le rang suivant saute d'autant (1, 2, 2, 4)",
+      "detail": {
+        "lignes": 4,
+        "totaux": [
+          1
+        ],
+        "rangs": [
+          23
+        ],
+        "groupe": 8,
+        "rang_suivant": 31
+      }
+    },
+    {
+      "ok": true,
+      "message": "E6 arrêt admin pendant le vote : votes suivants refusés, ni tour ni nouveau tirage, une seule fin, récap « arrêtée » à 3 lignes",
+      "detail": {
+        "vote1": 200,
+        "fin": 200,
+        "votes_apres": [
+          409,
+          "Le choix des personnages est terminé.",
+          409
+        ],
+        "fins": 1,
+        "rounds": 0,
+        "tirages": 0,
+        "recap": [
+          200,
+          true,
+          3
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "message": "D5 joueur hors ligne que la partie n'attend pas : le jeu continue (question, réponse, tour suivant), rien à débloquer",
+      "detail": {
+        "question": 200,
+        "reponse": 200,
+        "tour_suivant": true,
+        "passer": [
+          409,
+          "e2e7ledgd52 est de nouveau connecté : laisse-lui le temps de jouer."
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "message": "D5 question posée à l'absent : passer refusé (réponse obligatoire) ; l'exclure annule la question et le questionneur rejoue",
+      "detail": {
+        "question": 200,
+        "passer": [
+          409,
+          "e2e7ledgd53 doit répondre à la question : attends son retour, ou exclus-le de la partie."
+        ],
+        "exclure": [
+          200,
+          "e2e7ledgd53 est exclu, son binôme e2e7ledgd54 est éliminé."
+        ],
+        "annulee": 960,
+        "rejoue": true
+      }
+    },
+    {
+      "ok": true,
+      "message": "E2 accusation finale confirmée et départ volontaire simultanés (6 courses) : une seule fin, 3 lignes de score, aucune erreur",
+      "detail": [
+        {
+          "cas": "orphelin accuse",
+          "statuts": [
+            200,
+            200
+          ],
+          "fins": [
+            1,
+            1,
+            1
+          ],
+          "lignes": 3,
+          "gagnants": 1
+        },
+        {
+          "cas": "orphelin accuse",
+          "statuts": [
+            404,
+            200
+          ],
+          "fins": [
+            1,
+            1,
+            1
+          ],
+          "lignes": 3,
+          "gagnants": 1
+        },
+        {
+          "cas": "paire accuse",
+          "statuts": [
+            200,
+            409
+          ],
+          "fins": [
+            1,
+            1,
+            1
+          ],
+          "lignes": 3,
+          "gagnants": 2
+        },
+        {
+          "cas": "paire accuse",
+          "statuts": [
+            200,
+            409
+          ],
+          "fins": [
+            1,
+            1,
+            1
+          ],
+          "lignes": 3,
+          "gagnants": 2
+        },
+        {
+          "cas": "orphelin accuse",
+          "statuts": [
+            404,
+            200
+          ],
+          "fins": [
+            1,
+            1,
+            1
+          ],
+          "lignes": 3,
+          "gagnants": 1
+        },
+        {
+          "cas": "paire accuse",
+          "statuts": [
+            200,
+            409
+          ],
+          "fins": [
+            1,
+            1,
+            1
+          ],
+          "lignes": 3,
+          "gagnants": 2
+        }
+      ]
+    },
+    {
+      "ok": true,
+      "message": "E6 arrêt admin pendant un tirage de carte : tirage refusé ensuite, l'échéance ne fait plus avancer le tour, une seule fin",
+      "detail": {
+        "fin": 200,
+        "tirage": [
+          409,
+          "Ce tirage est déjà terminé."
+        ],
+        "fins": 1,
+        "rounds": 0,
+        "tirage_clos": 0,
+        "statut": "finished"
+      }
+    },
+    {
+      "ok": true,
+      "message": "B2 cosmos réduit à 1 univers jouable pour 3 joueurs : lancement refusé avec un message clair",
+      "detail": {
+        "reglage": 200,
+        "start": 422,
+        "message": "Le cosmos « Films saga » n'a que 1 univers jouable(s) pour 2 binôme(s). Choisis un autre cosmos ou ajoute des personnages."
+      }
+    },
+    {
+      "ok": true,
+      "message": "B3 binôme désactivé pendant le vote : la partie garde ses personnages, et le nouveau tirage ne le redonne pas",
+      "detail": {
+        "personnages_gardes": [
+          true,
+          true,
+          true
+        ],
+        "votes": [
+          200,
+          200,
+          200
+        ],
+        "retirage": true,
+        "univers_desactive_redonne": false
+      }
+    },
+    {
+      "ok": false,
+      "message": "B3 catalogue devenu trop petit pendant le vote : le dernier vote est accepté et le vote se conclut",
+      "detail": {
+        "demande": 200,
+        "vote2": 200,
+        "dernier_vote": [
+          422,
+          "Le cosmos « Films saga » n'a que 1 univers jouable(s) pour 2 binôme(s). Choisis un autre cosmos ou ajoute des personnages."
+        ],
+        "conclu": false
+      }
+    },
+    {
+      "ok": true,
+      "message": "B2/B3 réglages admin rétablis à l'identique après la sonde",
+      "detail": {
+        "desactives_avant": 20,
+        "desactives_apres": 20
+      }
+    }
+  ],
+  "observations": [
+    {
+      "id": "E3",
+      "text": "récap d'une partie arrêtée au premier round : scores 1, 1, 1, 1 (l'écran de fin numérote par position)"
+    },
+    {
+      "id": "D5",
+      "text": "exclusion d'un joueur hors ligne depuis 0.6 s → 200 (le serveur ne vérifie que la présence ; les 30 s d'attente sont celles du front)"
+    },
+    {
+      "id": "E2",
+      "text": "orphelin accuse → confirmation 200, départ 200 ; orphelin accuse → confirmation 404, départ 200 ; paire accuse → confirmation 200, départ 409 ; paire accuse → confirmation 200, départ 409 ; orphelin accuse → confirmation 404, départ 200 ; paire accuse → confirmation 200, départ 409"
+    },
+    {
+      "id": "B3",
+      "text": "vote bloqué : nouvel essai du dernier votant → 422 « Le cosmos « Films saga » n'a que 1 univers jouable(s) pour 2 binôme(s). Choisis un autre cosmos ou ajoute des personnages. » ; le demandeur ne peut pas revenir sur sa demande → 409 « Tu as déjà voté pour ce tirage. »"
+    },
+    {
+      "id": "B3",
+      "text": "après rétablissement du binôme par l'admin, le dernier vote → 200"
+    }
+  ],
+  "cleanup": {
+    "games": 11,
+    "players": 39
+  }
+}

@@ -308,6 +308,17 @@ impl<'a> V<'a> {
         self.as_str(field, v, min, max)
     }
 
+    /// Pseudo saisi (création, arrivée, connexion, renommage) : 2 à 20 caractères,
+    /// sans caractère invisible (sinon deux joueurs s'afficheraient à l'identique).
+    pub fn pseudo(&mut self) -> Option<String> {
+        let pseudo = self.req_str("pseudo", Some(2), Some(20))?;
+        if crate::support::text::has_invisible(&pseudo) {
+            self.fail("pseudo", "invisible", "Le pseudo ne peut pas contenir de caractère invisible.".into());
+            return None;
+        }
+        Some(pseudo)
+    }
+
     /// Chaîne de longueur exacte.
     pub fn size_str(&mut self, field: &str, s: Option<&String>, size: usize) {
         if s.is_some_and(|s| s.chars().count() != size) {

@@ -1,0 +1,1027 @@
+{
+  "target": "http://127.0.0.1:18101/binome",
+  "tag": "eykx0",
+  "timings": {
+    "rooms": 32.132,
+    "voteBlock": 31.971,
+    "postEnd": 33.372,
+    "blockers": 181.452,
+    "gameplay": 32.541,
+    "realtime": 6.604,
+    "security": 0.251,
+    "attribution": 0.514,
+    "misc": 0.012,
+    "gaps": 36.105,
+    "catalog": 0.248,
+    "restartDuringDraw": 36.106
+  },
+  "checks": [
+    {
+      "ok": true,
+      "message": "jeton admin : 64 caractères hexadécimaux"
+    },
+    {
+      "ok": true,
+      "message": "A1 5 salons créés en parallèle, codes uniques",
+      "detail": {
+        "201": 5
+      }
+    },
+    {
+      "ok": true,
+      "message": "A3 code de 2 caractères → 422"
+    },
+    {
+      "ok": true,
+      "message": "A3 code de 2 caractères : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "A3 code inexistant → 422"
+    },
+    {
+      "ok": true,
+      "message": "A3 code inexistant : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "A3 code d'un salon supprimé (« expiré ») → 422"
+    },
+    {
+      "ok": true,
+      "message": "A3 code d'un salon supprimé (« expiré ») : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "A3 salon complet (3/3) → 409"
+    },
+    {
+      "ok": true,
+      "message": "A3 salon complet (3/3) : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "A3 salon verrouillé → 403"
+    },
+    {
+      "ok": true,
+      "message": "A3 salon verrouillé : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "A4 7 arrivées simultanées pour 5 places : jamais plus de 6 membres",
+      "detail": {
+        "members": 6,
+        "tally": {
+          "200": 5,
+          "409": 2
+        }
+      }
+    },
+    {
+      "ok": true,
+      "message": "A5 rejoindre avec un pseudo connecté au salon → 409"
+    },
+    {
+      "ok": true,
+      "message": "A5 rejoindre avec un pseudo connecté au salon : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "A5/H8 membre hors ligne qui retape le code de SON salon : il y retrouve sa place (même joueur, pas de doublon)",
+      "detail": {
+        "status": 200,
+        "message": "Tu es de retour dans le salon.",
+        "joueur": 1184,
+        "attendu": 1184,
+        "membres": 2,
+        "avant": 2
+      }
+    },
+    {
+      "ok": true,
+      "message": "A6/H6 double « Créer une partie » simultané : un seul salon créé",
+      "detail": {
+        "tally": {
+          "201": 2
+        },
+        "rooms": [
+          "YN19IS",
+          "YN19IS"
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "message": "A6 double « Prêt » avec l'état voulu (ready: true) : le joueur finit prêt",
+      "detail": {
+        "tally": {
+          "200": 2
+        },
+        "is_ready": 1
+      }
+    },
+    {
+      "ok": true,
+      "message": "A9 double lancement simultané : une seule partie",
+      "detail": {
+        "201": 1,
+        "409": 1
+      }
+    },
+    {
+      "ok": true,
+      "message": "A8 hôte parti depuis moins de 30 s : personne ne le retire (simple rechargement possible)",
+      "detail": {
+        "status": 403,
+        "message": "Seul l'hôte peut exclure un joueur du salon."
+      }
+    },
+    {
+      "ok": true,
+      "message": "A8/QA-09 hôte parti depuis 30 s : le premier arrivé le retire du salon, devient hôte et lance la partie",
+      "detail": {
+        "autreMembre": 403,
+        "retrait": [
+          200,
+          "e2eeykx0a81 a été exclu du salon."
+        ],
+        "nouvelHote": true,
+        "event": 1190,
+        "lancement": [
+          201,
+          "La partie a démarré."
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "message": "H2/A10 lancement refusé tant qu'un joueur du salon est hors ligne",
+      "detail": {
+        "status": 409,
+        "message": "e2eeykx0h23 est hors ligne : attends son retour, ou retire-le du salon."
+      }
+    },
+    {
+      "ok": true,
+      "message": "H2/QA-02 vote bloqué par un absent : l'hôte l'exclut après 30 s, le vote se conclut et la partie commence",
+      "detail": {
+        "exclude": [
+          200,
+          "e2eeykx0h23 est exclu, son binôme e2eeykx0h24 est éliminé."
+        ],
+        "vote_clos": true,
+        "statut": "in_progress",
+        "round": true
+      }
+    },
+    {
+      "ok": true,
+      "message": "H3/E6 confirmer une accusation après la fin (arrêt admin) → refusé",
+      "detail": {
+        "status": 409,
+        "message": "La partie est terminée."
+      }
+    },
+    {
+      "ok": true,
+      "message": "H3 aucun second « game.ended » après la fin",
+      "detail": {
+        "recus": 0,
+        "winners": []
+      }
+    },
+    {
+      "ok": true,
+      "message": "H3 récap : une seule ligne de score par joueur",
+      "detail": {
+        "lignes": 4
+      }
+    },
+    {
+      "ok": true,
+      "message": "H3 la partie reste « arrêtée par un administrateur »",
+      "detail": {
+        "ended_by_admin": true,
+        "winners": []
+      }
+    },
+    {
+      "ok": true,
+      "message": "C7 répondre à une question après la fin de partie → refusé",
+      "detail": {
+        "status": 409,
+        "events": 0
+      }
+    },
+    {
+      "ok": true,
+      "message": "D9/H3 l'accusation restée en attente est refusée après la fin (exclusion)",
+      "detail": {
+        "status": 409,
+        "message": "La partie est terminée."
+      }
+    },
+    {
+      "ok": true,
+      "message": "D9/H3 aucun second « game.ended » (résultat déjà annoncé)",
+      "detail": {
+        "second": []
+      }
+    },
+    {
+      "ok": true,
+      "message": "D9/H3 récap : 4 lignes de score (pas de doublon)",
+      "detail": {
+        "lignes": 4,
+        "gagnants": [
+          "e2eeykx0h3c2",
+          "e2eeykx0h3c1"
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "message": "D9/H3 classement : 1 partie jouée chacun (pas de double comptage)",
+      "detail": [
+        {
+          "pseudo": "e2eeykx0h3c1",
+          "parties": 1,
+          "score": 6,
+          "victoires": 1
+        },
+        {
+          "pseudo": "e2eeykx0h3c2",
+          "parties": 1,
+          "score": 6,
+          "victoires": 1
+        }
+      ]
+    },
+    {
+      "ok": true,
+      "message": "C7 poser une question après la fin → 409"
+    },
+    {
+      "ok": true,
+      "message": "C7 poser une question après la fin : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "C7 passer un tour après la fin → 409"
+    },
+    {
+      "ok": true,
+      "message": "C7 passer un tour après la fin : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "C7 voter pour son personnage après la fin → 409"
+    },
+    {
+      "ok": true,
+      "message": "C7 voter pour son personnage après la fin : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "QA-08 un joueur quitte la partie lui-même : exclu (binôme éliminé), sans attendre l'hôte",
+      "detail": {
+        "status": 200,
+        "message": "Tu as quitté la partie : ton binôme e2eeykx0q85 est éliminé avec toi.",
+        "excluded_by": {
+          "id": 1218,
+          "pseudo": "e2eeykx0q83"
+        }
+      }
+    },
+    {
+      "ok": true,
+      "message": "C10 cible connectée qui vient d'être interrogée : pas encore excluable, le message donne le délai restant",
+      "detail": {
+        "skip": [
+          409,
+          "e2eeykx0c102 doit répondre à la question : laisse-lui le temps. S'il ne répond toujours pas, tu pourras l'exclure après 3 minutes d'attente."
+        ],
+        "exclude": [
+          409,
+          "e2eeykx0c102 est connecté : s'il ne joue toujours pas, tu pourras l'exclure dans 3 min 00 s."
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "message": "H9 hôte parti depuis moins de 30 s : personne ne décide encore à sa place",
+      "detail": {
+        "status": 409,
+        "message": "Seul l'hôte peut décider pour un joueur déconnecté."
+      }
+    },
+    {
+      "ok": true,
+      "message": "H9/D8/QA-04 hôte hors ligne depuis 30 s : le premier joueur connecté (ordre de passage) débloque la partie à sa place",
+      "detail": {
+        "autre": [
+          409,
+          "L'hôte est absent : c'est e2eeykx0h92 qui décide à sa place."
+        ],
+        "skip": [
+          200,
+          "Tour de e2eeykx0h91 passé."
+        ],
+        "exclude": [
+          200,
+          "e2eeykx0h91 est exclu, son binôme e2eeykx0h93 est éliminé."
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "message": "C10/QA-10 cible connectée mais inactive depuis 3 min : l'hôte peut l'exclure",
+      "detail": {
+        "exclude": [
+          200,
+          "e2eeykx0c102 est exclu, son binôme e2eeykx0c101 est éliminé."
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "message": "C2 double question simultanée : une seule action, un seul event par joueur",
+      "detail": {
+        "tally": {
+          "200": 1,
+          "409": 1
+        },
+        "played": [
+          1,
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "message": "C3 question hors de son tour → 409"
+    },
+    {
+      "ok": true,
+      "message": "C3 question hors de son tour : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "C3 round inexistant → 404"
+    },
+    {
+      "ok": true,
+      "message": "C4 réponse par un joueur non ciblé → 409"
+    },
+    {
+      "ok": true,
+      "message": "C4 réponse par un joueur non ciblé : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "C4 double réponse simultanée : une seule réponse, le tour avance une fois",
+      "detail": {
+        "tally": {
+          "200": 1,
+          "409": 1
+        },
+        "turns": [
+          1,
+          1,
+          1,
+          1
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "message": "C4 confirmation et passage de tour simultanés : un seul l'emporte, le tour avance une fois",
+      "detail": {
+        "statuts": [
+          200,
+          409
+        ],
+        "next": 1
+      }
+    },
+    {
+      "ok": true,
+      "message": "R2/H5 ordre des events (12 votes simultanés × 3 parties) : séquences monotones, round.started unique",
+      "detail": {
+        "violations": 0,
+        "sur": 36,
+        "exemples": []
+      }
+    },
+    {
+      "ok": true,
+      "message": "R1 abonnement répété au même canal : chaque event reçu une seule fois",
+      "detail": {
+        "recus": 1
+      }
+    },
+    {
+      "ok": true,
+      "message": "X1 rafale de 35 réactions : limite 429, aucune erreur 500",
+      "detail": {
+        "200": 30,
+        "429": 5
+      }
+    },
+    {
+      "ok": true,
+      "message": "R5 ancien jeton refusé en HTTP → 401"
+    },
+    {
+      "ok": true,
+      "message": "R5 ancien jeton refusé en HTTP : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "R5/H10 connexion temps réel ouverte avec un jeton révoqué : plus d'events",
+      "detail": {
+        "events_recus": 0
+      }
+    },
+    {
+      "ok": true,
+      "message": "R5/RP-4 connexion au jeton révoqué fermée par le serveur (4001) : canal privé compris",
+      "detail": {
+        "fermee": true,
+        "code": 4001
+      }
+    },
+    {
+      "ok": true,
+      "message": "R5 nouvelle connexion avec l'ancien jeton : canal privé refusé",
+      "detail": "refusé 403"
+    },
+    {
+      "ok": true,
+      "message": "R4 un joueur parti du salon ne reçoit plus ses events (désabonnement côté serveur)",
+      "detail": {
+        "recus": 0
+      }
+    },
+    {
+      "ok": true,
+      "message": "B7/S1 /me d'un autre joueur avec son propre jeton → 403"
+    },
+    {
+      "ok": true,
+      "message": "B7/S1 /me d'un autre joueur avec son propre jeton : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "B7/S1 /me sans jeton → 401"
+    },
+    {
+      "ok": true,
+      "message": "B7/S1 /me sans jeton : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "B7/S1 /me avec un jeton falsifié → 401"
+    },
+    {
+      "ok": true,
+      "message": "B7/S1 /me avec un jeton falsifié : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "B7 vue omnisciente par un joueur non éliminé → 403"
+    },
+    {
+      "ok": true,
+      "message": "B7 vue omnisciente par un joueur non éliminé : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "B7 récap d'une partie en cours → 409"
+    },
+    {
+      "ok": true,
+      "message": "B7 récap d'une partie en cours : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "B7 historique d'une partie en cours → 404"
+    },
+    {
+      "ok": true,
+      "message": "B7 aucun personnage dans GET /games ni dans les events de la partie",
+      "detail": []
+    },
+    {
+      "ok": true,
+      "message": "R5 anonyme : abonnement à room refusé",
+      "detail": 403
+    },
+    {
+      "ok": true,
+      "message": "R5 anonyme : abonnement à game refusé",
+      "detail": 403
+    },
+    {
+      "ok": true,
+      "message": "R5 anonyme : abonnement à player refusé",
+      "detail": 403
+    },
+    {
+      "ok": true,
+      "message": "R5 joueur étranger : abonnement à room refusé",
+      "detail": 403
+    },
+    {
+      "ok": true,
+      "message": "R5 joueur étranger : abonnement à game refusé",
+      "detail": 403
+    },
+    {
+      "ok": true,
+      "message": "R5 joueur étranger : abonnement à player refusé",
+      "detail": 403
+    },
+    {
+      "ok": true,
+      "message": "S2 réglages par un invité → 403"
+    },
+    {
+      "ok": true,
+      "message": "S2 réglages par un invité : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "S2 verrou par un invité → 403"
+    },
+    {
+      "ok": true,
+      "message": "S2 verrou par un invité : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "S2 exclusion du salon par un invité → 403"
+    },
+    {
+      "ok": true,
+      "message": "S2 exclusion du salon par un invité : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "S1 « prêt » au nom d'un autre → 403"
+    },
+    {
+      "ok": true,
+      "message": "S1 « prêt » au nom d'un autre : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "S1 passer le tour au nom de l'hôte → 403"
+    },
+    {
+      "ok": true,
+      "message": "S1 passer le tour au nom de l'hôte : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "X3 question de 501 caractères → 422"
+    },
+    {
+      "ok": true,
+      "message": "X3 question de 501 caractères : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "X3 question vide (espaces) → 422"
+    },
+    {
+      "ok": true,
+      "message": "X3 question vide (espaces) : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "X3 cible inexistante → 422"
+    },
+    {
+      "ok": true,
+      "message": "X3 cible inexistante : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "X3 cible non numérique → 422"
+    },
+    {
+      "ok": true,
+      "message": "X3 cible non numérique : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "X3 identifiant de partie hors limites → 404"
+    },
+    {
+      "ok": true,
+      "message": "X3 JSON corrompu : erreur client, pas 500",
+      "detail": 422
+    },
+    {
+      "ok": true,
+      "message": "X3 corps de 3 Mo : refusé proprement",
+      "detail": 422
+    },
+    {
+      "ok": true,
+      "message": "S3 question HTML stockée telle quelle (l'échappement est au rendu, vérifié dans le navigateur)"
+    },
+    {
+      "ok": true,
+      "message": "X3 pseudo blanc → 422"
+    },
+    {
+      "ok": true,
+      "message": "X3 pseudo blanc : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "X3 pseudo d'un caractère → 422"
+    },
+    {
+      "ok": true,
+      "message": "X3 pseudo d'un caractère : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "X3 pseudo de 21 caractères → 422"
+    },
+    {
+      "ok": true,
+      "message": "X3 pseudo de 21 caractères : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "S3 pseudo avec caractère invisible : même joueur (pas d'usurpation visuelle)",
+      "detail": {
+        "status": 422,
+        "id1": 1274
+      }
+    },
+    {
+      "ok": true,
+      "message": "B1 attribution correcte sur 6 parties (3 à 12 joueurs) : sans doublon, univers distincts, même niveau, orphelin si impair",
+      "detail": []
+    },
+    {
+      "ok": true,
+      "message": "D7 changer de pseudo en étant dans un salon → 409"
+    },
+    {
+      "ok": true,
+      "message": "D7 changer de pseudo en étant dans un salon : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "D7 même pseudo à la casse près : même joueur",
+      "detail": {
+        "status": 200,
+        "ids": [
+          1316,
+          1316
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "message": "E3 égalité au score : les ex æquo partagent leur rang au classement, le rang suivant saute d'autant (1, 2, 2, 4)",
+      "detail": {
+        "lignes": 4,
+        "totaux": [
+          1
+        ],
+        "rangs": [
+          29
+        ],
+        "groupe": 72,
+        "rang_suivant": 101
+      }
+    },
+    {
+      "ok": true,
+      "message": "E6 arrêt admin pendant le vote : votes suivants refusés, ni tour ni nouveau tirage, une seule fin, récap « arrêtée » à 3 lignes",
+      "detail": {
+        "vote1": 200,
+        "fin": 200,
+        "votes_apres": [
+          409,
+          "Le choix des personnages est terminé.",
+          409
+        ],
+        "fins": 1,
+        "rounds": 0,
+        "tirages": 0,
+        "recap": [
+          200,
+          true,
+          3
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "message": "D5 joueur hors ligne que la partie n'attend pas : le jeu continue (question, réponse, tour suivant), rien à débloquer",
+      "detail": {
+        "question": 200,
+        "reponse": 200,
+        "tour_suivant": true,
+        "passer": [
+          409,
+          "e2eeykx0d52 est de nouveau connecté : laisse-lui le temps de jouer."
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "message": "O7 exclure un joueur hors ligne depuis 0.6 s : refusé par le serveur, qui exige 30 s d'absence",
+      "detail": {
+        "status": 409,
+        "message": "e2eeykx0d53 vient de se déconnecter : attends encore 30 s, il revient peut-être."
+      }
+    },
+    {
+      "ok": true,
+      "message": "E2 accusation finale confirmée et départ volontaire simultanés (6 courses) : une seule fin, 3 lignes de score, aucune erreur",
+      "detail": [
+        {
+          "cas": "orphelin accuse",
+          "statuts": [
+            200,
+            200
+          ],
+          "fins": [
+            1,
+            1,
+            1
+          ],
+          "lignes": 3,
+          "gagnants": 1
+        },
+        {
+          "cas": "paire accuse",
+          "statuts": [
+            200,
+            409
+          ],
+          "fins": [
+            1,
+            1,
+            1
+          ],
+          "lignes": 3,
+          "gagnants": 2
+        },
+        {
+          "cas": "paire accuse",
+          "statuts": [
+            200,
+            409
+          ],
+          "fins": [
+            1,
+            1,
+            1
+          ],
+          "lignes": 3,
+          "gagnants": 2
+        },
+        {
+          "cas": "paire accuse",
+          "statuts": [
+            200,
+            409
+          ],
+          "fins": [
+            1,
+            1,
+            1
+          ],
+          "lignes": 3,
+          "gagnants": 2
+        },
+        {
+          "cas": "paire accuse",
+          "statuts": [
+            200,
+            409
+          ],
+          "fins": [
+            1,
+            1,
+            1
+          ],
+          "lignes": 3,
+          "gagnants": 2
+        },
+        {
+          "cas": "paire accuse",
+          "statuts": [
+            200,
+            409
+          ],
+          "fins": [
+            1,
+            1,
+            1
+          ],
+          "lignes": 3,
+          "gagnants": 2
+        }
+      ]
+    },
+    {
+      "ok": true,
+      "message": "D5 question posée à l'absent : passer refusé (réponse obligatoire) ; après 30 s, l'exclure annule la question et le questionneur rejoue",
+      "detail": {
+        "question": 200,
+        "passer": [
+          409,
+          "e2eeykx0d53 doit répondre à la question : attends son retour, ou exclus-le de la partie."
+        ],
+        "exclure": [
+          200,
+          "e2eeykx0d53 est exclu, son binôme e2eeykx0d54 est éliminé."
+        ],
+        "annulee": 1041,
+        "rejoue": true
+      }
+    },
+    {
+      "ok": true,
+      "message": "E6 arrêt admin pendant un tirage de carte : tirage refusé ensuite, l'échéance ne fait plus avancer le tour, une seule fin",
+      "detail": {
+        "fin": 200,
+        "tirage": [
+          409,
+          "Ce tirage est déjà terminé."
+        ],
+        "fins": 1,
+        "rounds": 0,
+        "tirage_clos": 0,
+        "statut": "finished"
+      }
+    },
+    {
+      "ok": true,
+      "message": "B2 cosmos réduit à 1 univers jouable pour 3 joueurs : lancement refusé avec un message clair",
+      "detail": {
+        "reglage": 200,
+        "start": 422,
+        "message": "Le cosmos « Films saga » n'a que 1 univers jouable(s) pour 2 binôme(s). Choisis un autre cosmos ou ajoute des personnages."
+      }
+    },
+    {
+      "ok": true,
+      "message": "B3 binôme désactivé pendant le vote : la partie garde ses personnages, et le nouveau tirage ne le redonne pas",
+      "detail": {
+        "personnages_gardes": [
+          true,
+          true,
+          true
+        ],
+        "votes": [
+          200,
+          200,
+          200
+        ],
+        "retirage": true,
+        "univers_desactive_redonne": false
+      }
+    },
+    {
+      "ok": true,
+      "message": "B3/QA-18 catalogue devenu trop petit pendant le vote : le dernier vote est accepté, le vote se conclut et chacun garde son personnage",
+      "detail": {
+        "demande": 200,
+        "vote2": 200,
+        "dernier_vote": [
+          200,
+          "Personnage accepté."
+        ],
+        "round": true,
+        "characters_kept": true,
+        "gardes": [
+          true,
+          true,
+          true
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "message": "B2/B3 réglages admin rétablis à l'identique après la sonde",
+      "detail": {
+        "desactives_avant": 20,
+        "desactives_apres": 20
+      }
+    },
+    {
+      "ok": true,
+      "message": "C5 la cible tente de tirer la carte → 409"
+    },
+    {
+      "ok": true,
+      "message": "C5 la cible tente de tirer la carte : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "C5 décider avant d'avoir tiré → 409"
+    },
+    {
+      "ok": true,
+      "message": "C5 décider avant d'avoir tiré : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "C5/X6 tirage ouvert pendant un redémarrage : clos à l'échéance, le tour avance",
+      "detail": {
+        "card_draw": {
+          "card_count": 3,
+          "deadline": "2026-12-14T19:26:06+00:00",
+          "status": "done"
+        },
+        "asker": 1356,
+        "current": {
+          "current_player_id": 1357,
+          "id": 323,
+          "number": 1
+        }
+      }
+    }
+  ],
+  "observations": [
+    {
+      "id": "A3",
+      "text": "code saisi en minuscules (ip5vv2) → 200 Tu as rejoint le salon."
+    },
+    {
+      "id": "H6",
+      "text": "salon YN19IS : le joueur en est membre = true"
+    },
+    {
+      "id": "H6",
+      "text": "3e création à la suite, dans les 5 s (même joueur) → 201, même salon (doublon écarté)"
+    },
+    {
+      "id": "H6",
+      "text": "GET /profile.current après plusieurs créations → salon YN19IS"
+    },
+    {
+      "id": "A6",
+      "text": "double appui sur « Prêt » sans état voulu (ancien front, 2 requêtes) → {\"200\":2}, état final is_ready=0 (sans le champ, le serveur bascule)"
+    },
+    {
+      "id": "H2",
+      "text": "passer un tour pendant le vote → 409 « Les joueurs choisissent encore leurs personnages. » (aucun tour n'existe encore)"
+    },
+    {
+      "id": "D9",
+      "text": "exclusion → 200 « e2eeykx0h3c3 est exclu, son binôme e2eeykx0h3c4 est éliminé. » ; fin : gagnants [\"e2eeykx0h3c2\",\"e2eeykx0h3c1\"]"
+    },
+    {
+      "id": "H9",
+      "text": "tour de l'hôte ; délégué = plus petit id connecté (1212)"
+    },
+    {
+      "id": "R5",
+      "text": "pose d'un mot de passe → 200"
+    },
+    {
+      "id": "S2",
+      "text": "passer le tour par un invité → 409 « Seul l'hôte peut décider pour un joueur déconnecté. » (les autres refus d'hôte sont en 403)"
+    },
+    {
+      "id": "S3",
+      "text": "pseudo HTML « <b>qa</b> » → 200"
+    },
+    {
+      "id": "B2",
+      "text": "aucun cosmos assez petit dans la base de test : non joué"
+    },
+    {
+      "id": "E3",
+      "text": "récap d'une partie arrêtée au premier round : scores 1, 1, 1, 1 (l'écran de fin numérote par position)"
+    },
+    {
+      "id": "E2",
+      "text": "orphelin accuse → confirmation 200, départ 200 ; paire accuse → confirmation 200, départ 409 ; paire accuse → confirmation 200, départ 409 ; paire accuse → confirmation 200, départ 409 ; paire accuse → confirmation 200, départ 409 ; paire accuse → confirmation 200, départ 409"
+    },
+    {
+      "id": "C5",
+      "text": "serveur de test redémarré en 0.7 s, tirage ouvert"
+    }
+  ],
+  "cleanup": {
+    "games": 33,
+    "players": 193
+  }
+}

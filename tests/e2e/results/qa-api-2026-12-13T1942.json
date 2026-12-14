@@ -1,0 +1,160 @@
+{
+  "target": "http://127.0.0.1:18101/binome",
+  "tag": "u9gla",
+  "timings": {
+    "rooms": 1.021
+  },
+  "checks": [
+    {
+      "ok": true,
+      "message": "jeton admin : 64 caractères hexadécimaux"
+    },
+    {
+      "ok": true,
+      "message": "A1 5 salons créés en parallèle, codes uniques",
+      "detail": {
+        "201": 5
+      }
+    },
+    {
+      "ok": true,
+      "message": "A3 code de 2 caractères → 422"
+    },
+    {
+      "ok": true,
+      "message": "A3 code de 2 caractères : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "A3 code inexistant → 422"
+    },
+    {
+      "ok": true,
+      "message": "A3 code inexistant : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "A3 code d'un salon supprimé (« expiré ») → 422"
+    },
+    {
+      "ok": true,
+      "message": "A3 code d'un salon supprimé (« expiré ») : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "A3 salon complet (3/3) → 409"
+    },
+    {
+      "ok": true,
+      "message": "A3 salon complet (3/3) : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "A3 salon verrouillé → 403"
+    },
+    {
+      "ok": true,
+      "message": "A3 salon verrouillé : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "A4 7 arrivées simultanées pour 5 places : jamais plus de 6 membres",
+      "detail": {
+        "members": 6,
+        "tally": {
+          "200": 5,
+          "409": 2
+        }
+      }
+    },
+    {
+      "ok": true,
+      "message": "A5 rejoindre avec un pseudo connecté au salon → 409"
+    },
+    {
+      "ok": true,
+      "message": "A5 rejoindre avec un pseudo connecté au salon : message d'erreur présent"
+    },
+    {
+      "ok": true,
+      "message": "A5/H8 membre hors ligne qui retape le code de SON salon : il y retrouve sa place (même joueur, pas de doublon)",
+      "detail": {
+        "status": 200,
+        "message": "Tu es de retour dans le salon.",
+        "joueur": 931,
+        "attendu": 931,
+        "membres": 2,
+        "avant": 2
+      }
+    },
+    {
+      "ok": false,
+      "message": "A6/H6 double « Créer une partie » simultané : un seul salon créé",
+      "detail": {
+        "tally": {
+          "201": 2
+        },
+        "rooms": [
+          "CSXN1T",
+          "MPV1ZS"
+        ]
+      }
+    },
+    {
+      "ok": true,
+      "message": "A6 double « Prêt » avec l'état voulu (ready: true) : le joueur finit prêt",
+      "detail": {
+        "tally": {
+          "200": 2
+        },
+        "is_ready": 1
+      }
+    },
+    {
+      "ok": true,
+      "message": "A9 double lancement simultané : une seule partie",
+      "detail": {
+        "201": 1,
+        "409": 1
+      }
+    },
+    {
+      "ok": false,
+      "message": "A8 hôte parti (navigateur fermé) : les autres peuvent encore lancer, ou l'hôte est transféré",
+      "detail": {
+        "guestStart": 403,
+        "hostStill": true
+      }
+    }
+  ],
+  "observations": [
+    {
+      "id": "A3",
+      "text": "code saisi en minuscules (cnj32c) → 200 Tu as rejoint le salon."
+    },
+    {
+      "id": "H6",
+      "text": "salon CSXN1T : le joueur en est membre = true"
+    },
+    {
+      "id": "H6",
+      "text": "salon MPV1ZS : le joueur en est membre = true"
+    },
+    {
+      "id": "H6",
+      "text": "3e création à la suite (même joueur, toujours membre des précédents) → 201"
+    },
+    {
+      "id": "H6",
+      "text": "GET /profile.current après plusieurs créations → salon 5AIZIW"
+    },
+    {
+      "id": "A6",
+      "text": "double appui sur « Prêt » sans état voulu (ancien front, 2 requêtes) → {\"200\":2}, état final is_ready=0 (sans le champ, le serveur bascule)"
+    }
+  ],
+  "cleanup": {
+    "games": 1,
+    "players": 26
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "results": [
+    {
+      "ok": true,
+      "id": "B8/H4",
+      "message": "question reçue pendant l'ouverture de la page (abonnement lent) : la fenêtre de réponse s'ouvre"
+    },
+    {
+      "ok": true,
+      "id": "B8/H4",
+      "message": "témoin : question posée une fois la page abonnée → fenêtre de réponse ouverte"
+    },
+    {
+      "ok": true,
+      "id": "S3",
+      "message": "pseudo contenant du HTML affiché en texte dans le salon",
+      "detail": {
+        "raw": 1,
+        "tag": 0
+      }
+    },
+    {
+      "ok": true,
+      "id": "U1",
+      "message": "aucun défilement horizontal (98 mesures : 14 écrans × 7 tailles)",
+      "detail": []
+    },
+    {
+      "ok": false,
+      "id": "JS",
+      "message": "aucune erreur JavaScript ni réponse 5xx dans les pages",
+      "detail": [
+        "N2 JS : /127.0.0.1:18101/binome/api/games/183 due to access control checks.",
+        "N7-invité JS : /127.0.0.1:18101/binome/api/reactions due to access control checks."
+      ]
+    }
+  ],
+  "observations": [
+    {
+      "id": "U1",
+      "text": "écrans mesurés : salon-hote, vote, mon-tour, attente, fenetre-question, fenetre-reponse, fin, accueil, hall, regles, historique, profil, idees, connexion"
+    },
+    {
+      "id": "JS",
+      "text": "vus depuis la page : aucun rejet ni exception non interceptés"
+    }
+  ],
+  "problems": [
+    "N2 JS : /127.0.0.1:18101/binome/api/games/183 due to access control checks.",
+    "N7-invité JS : /127.0.0.1:18101/binome/api/reactions due to access control checks."
+  ],
+  "shots": "/private/tmp/claude-501/s/222175658532/scratchpad/qa/shots-fix-webkit"
+}

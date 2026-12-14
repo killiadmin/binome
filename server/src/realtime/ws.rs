@@ -11,11 +11,13 @@
 //!             { "op": "pong" }
 //! Le serveur envoie un ping WebSocket toutes les 25 s et coupe une connexion
 //! muette depuis 60 s ; le client se reconnecte et se réabonne.
+//! Quand les jetons d'un joueur sont révoqués (mot de passe posé, profil effacé),
+//! le serveur ferme ses connexions avec le code 4001 (`Hub::disconnect`).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Query, State};
 use axum::response::Response;
 use futures_util::{SinkExt, StreamExt};
@@ -24,7 +26,7 @@ use serde_json::{json, Value};
 use tokio::sync::mpsc;
 
 use crate::db::Q;
-use crate::realtime::hub::Member;
+use crate::realtime::hub::{Member, Outgoing};
 use crate::state::AppState;
 
 const PING_EVERY: Duration = Duration::from_secs(25);
@@ -112,7 +114,7 @@ fn is_valid_channel(ch: &str) -> bool {
 
 async fn session(socket: WebSocket, state: AppState, player_id: Option<i64>) {
     let (mut sink, mut stream) = socket.split();
-    let (out, mut inbox) = mpsc::unbounded_channel::<Arc<str>>();
+    let (out, mut inbox) = mpsc::unbounded_channel::<Outgoing>();
     let conn = state.hub.register(player_id, out.clone());
     if let Some(pid) = player_id {
         state.touch(pid, false);
@@ -125,7 +127,11 @@ async fn session(socket: WebSocket, state: AppState, player_id: Option<i64>) {
         loop {
             tokio::select! {
                 msg = inbox.recv() => match msg {
-                    Some(text) => if sink.send(Message::Text(text.as_ref().into())).await.is_err() { break },
+                    Some(Outgoing::Text(text)) => if sink.send(Message::Text(text.as_ref().into())).await.is_err() { break },
+                    Some(Outgoing::Close(code, reason)) => {
+                        let _ = sink.send(Message::Close(Some(CloseFrame { code, reason: reason.into() }))).await;
+                        break;
+                    }
                     None => break,
                 },
                 _ = ping.tick() => if sink.send(Message::Ping(Vec::new().into())).await.is_err() { break },
@@ -135,7 +141,7 @@ async fn session(socket: WebSocket, state: AppState, player_id: Option<i64>) {
     });
 
     let reply = |v: Value| {
-        let _ = out.send(Arc::from(v.to_string()));
+        let _ = out.send(Outgoing::Text(Arc::from(v.to_string())));
     };
 
     let mut last_seen = Instant::now();
