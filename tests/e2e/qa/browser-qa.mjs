@@ -986,9 +986,12 @@ async function n14() {
     const rows = await tab1.locator('.scoreboard-row').evaluateAll((els) => els.map((el) => ({
         rang: el.querySelector('.scoreboard-rank')?.textContent.trim(),
         score: el.querySelector('.scoreboard-score')?.textContent.trim(),
+        rounds: [...el.querySelectorAll('.stat-chip')].map((c) => c.textContent.trim()).find((t) => /round/.test(t)),
     })))
     const tiedApart = rows.some((r, i) => rows.some((o, j) => j !== i && o.score === r.score && o.rang !== r.rang))
     ok(rows.length === 3 && !tiedApart, 'E3', 'écran de fin : des joueurs à égalité de points ont le même rang (comme au classement)', rows)
+    // Chacun a 1 point et a survécu à 1 round : singulier attendu (audit O9, O10)
+    ok(rows.length === 3 && rows.every((r) => r.score === '1 pt' && /\b1 round$/.test(r.rounds ?? '')), 'O9/O10', 'écran de fin : « 1 pt » et « 1 round » au singulier', rows)
     await shot(tab1, 'n14-ex-aequo')
     await context.close()
     for (const b of s.bots) if (b.rt && !b.rt.closed) b.rt.close()

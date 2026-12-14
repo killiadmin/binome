@@ -2482,7 +2482,7 @@ function backToHome() {
                 <!-- Stats détaillées -->
                 <div class="scoreboard-details">
                   <span class="stat-chip">⚔️ {{ stat.eliminations }} élim.</span>
-                  <span class="stat-chip">🛡️ {{ stat.rounds_survived }} rounds</span>
+                  <span class="stat-chip">🛡️ {{ stat.rounds_survived }} round{{ stat.rounds_survived > 1 ? 's' : '' }}</span>
                   <span v-if="stat.best_questions" class="stat-chip stat-chip-gold">
               ⭐ {{ stat.best_questions }} meilleure{{ stat.best_questions > 1 ? 's' : '' }} question{{ stat.best_questions > 1 ? 's' : '' }}
             </span>

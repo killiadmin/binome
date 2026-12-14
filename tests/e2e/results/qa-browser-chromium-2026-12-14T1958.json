@@ -1,0 +1,82 @@
+{
+  "results": [
+    {
+      "ok": true,
+      "id": "D4",
+      "message": "autre profil ouvert dans un second onglet : la page de la partie l'explique et le joueur passe hors ligne pour les autres",
+      "detail": {
+        "fenetre": true,
+        "a_en_ligne": false,
+        "texte": "🔀 Autre profil ouvert\n\nLe profil e2e06647n14b vient d'être ouvert dans un autre onglet de ce navigateur.\n\nUn navigateur ne joue qu'avec un profil à la fois : c"
+      }
+    },
+    {
+      "ok": true,
+      "id": "D4",
+      "message": "« Reprendre » : page de connexion préremplie avec le pseudo du joueur, l'autre profil est déconnecté du navigateur",
+      "detail": {
+        "connexion": true,
+        "pseudo": true,
+        "profil_restant": false
+      }
+    },
+    {
+      "ok": true,
+      "id": "E3",
+      "message": "écran de fin : des joueurs à égalité de points ont le même rang (comme au classement)",
+      "detail": [
+        {
+          "rang": "🥇",
+          "score": "1 pt",
+          "rounds": "🛡️ 1 round"
+        },
+        {
+          "rang": "🥇",
+          "score": "1 pt",
+          "rounds": "🛡️ 1 round"
+        },
+        {
+          "rang": "🥇",
+          "score": "1 pt",
+          "rounds": "🛡️ 1 round"
+        }
+      ]
+    },
+    {
+      "ok": true,
+      "id": "O9/O10",
+      "message": "écran de fin : « 1 pt » et « 1 round » au singulier",
+      "detail": [
+        {
+          "rang": "🥇",
+          "score": "1 pt",
+          "rounds": "🛡️ 1 round"
+        },
+        {
+          "rang": "🥇",
+          "score": "1 pt",
+          "rounds": "🛡️ 1 round"
+        },
+        {
+          "rang": "🥇",
+          "score": "1 pt",
+          "rounds": "🛡️ 1 round"
+        }
+      ]
+    },
+    {
+      "ok": true,
+      "id": "JS",
+      "message": "aucune erreur JavaScript ni réponse 5xx dans les pages",
+      "detail": []
+    }
+  ],
+  "observations": [
+    {
+      "id": "JS",
+      "text": "vus depuis la page : aucun rejet ni exception non interceptés"
+    }
+  ],
+  "problems": [],
+  "shots": "/private/tmp/claude-501/s/222175658532/scratchpad/qa/shots-o10-chromium"
+}

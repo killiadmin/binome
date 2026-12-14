@@ -231,7 +231,7 @@ onMounted(async () => {
           <div class="meta">
             <span><i class="fa-solid fa-users"></i> {{ game.players_count }} joueurs</span>
             <span><i class="fa-solid fa-user-group"></i> {{ game.binomes_discovered_count }}/{{ game.binomes_count }} découverts</span>
-            <span><i class="fa-solid fa-hourglass-half"></i> {{ game.rounds_count }} rounds</span>
+            <span><i class="fa-solid fa-hourglass-half"></i> {{ game.rounds_count }} round{{ game.rounds_count > 1 ? 's' : '' }}</span>
           </div>
 
           <p v-if="game.winners.length" class="winners">
@@ -276,7 +276,7 @@ onMounted(async () => {
                 <ul class="plain-list">
                   <li v-for="(s, i) in details[game.id].game_stats" :key="i">
                     <span class="mini-avatar" aria-hidden="true"><PlayerAvatar :pseudo="s.player_pseudo" :url="s.avatar_url" :letters="1" /></span><strong>{{ s.player_pseudo }}</strong> ({{ s.character_name }}) —
-                    {{ s.score }} pts, {{ s.eliminations }} élim., {{ s.rounds_survived }} rounds
+                    {{ s.score }} pt{{ s.score > 1 ? 's' : '' }}, {{ s.eliminations }} élim., {{ s.rounds_survived }} round{{ s.rounds_survived > 1 ? 's' : '' }}
                     <span v-if="s.is_winner" class="tag tag--discovered">gagnant</span>
                   </li>
                 </ul>
@@ -336,7 +336,7 @@ onMounted(async () => {
                 {{ row.average_score }} pts/partie
               </span>
             </div>
-            <span class="total">{{ row.total_score }}<small>pts</small></span>
+            <span class="total">{{ row.total_score }}<small>pt{{ row.total_score > 1 ? 's' : '' }}</small></span>
             <i class="fa-solid chev" :class="expandedPlayer === row.pseudo ? 'fa-chevron-up' : 'fa-chevron-down'"></i>
           </button>
 
