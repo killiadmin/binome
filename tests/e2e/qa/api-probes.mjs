@@ -4,7 +4,7 @@
 
 import { execSync } from 'node:child_process'
 import {
-    acceptAll, closeAll, current, everyone, marks, myCharacter, parallel, readyGame,
+    acceptAll, closeAll, current, everyone, marks, myCharacter, oracle, parallel, readyGame,
     round, routes, setupRoom, sleep, startGame, state, tally,
 } from './lib.mjs'
 
@@ -662,4 +662,279 @@ export async function misc(ctx) {
     ctx.created.players.add(other.data.player.id)
     const upper = await api.post('/profile/login', { body: { pseudo: ctx.pseudo('D7B').toUpperCase() } })
     ctx.check(upper.status === 200 && upper.data.player.id === other.data.player.id, 'D7 même pseudo à la casse près : même joueur', { status: upper.status, ids: [other.data.player.id, upper.data?.player?.id] })
+}
+
+// ─── Scénarios restés « non testé » après le lot 5 ───────────────────────────
+// E6 arrêt admin pendant le vote ou un tirage, E2 fin simultanée (accusation
+// confirmée + départ volontaire), D5 absent que la partie n'attend pas, E3 ex
+// æquo au classement. B2 / B3 (catalogue) sont dans `catalog` : ils touchent
+// aux réglages admin et les rétablissent.
+
+export async function gaps(ctx) {
+    const { api } = ctx
+    const voteAs = (gameId, b, characterId, accepted = true) =>
+        api.post('/games/:game/character-vote', { params: { game: gameId }, body: { player_id: b.id, character_id: characterId, accepted } })
+    const exclude = (s, target, by) => api.post('/games/:game/players/:player/exclude', { params: { game: s.gameId, player: target.id }, body: { player_id: by.id } })
+    const nextAfter = (s, id) => {
+        const ids = s.bots.map((b) => b.id).sort((x, y) => x - y)
+        return ids.find((x) => x > id) ?? ids[0]
+    }
+
+    // E6 : arrêt admin pendant le vote des personnages
+    const e6vote = async () => {
+        const s = await setupRoom(ctx, 3, 'e6v')
+        await startGame(ctx, s)
+        const chars = new Map()
+        for (const b of s.bots) chars.set(b.id, (await myCharacter(ctx, s.gameId, b)).id)
+        const [a, b, c] = s.bots
+        const first = await voteAs(s.gameId, a, chars.get(a.id))
+        const m = marks(s.bots)
+        const end = await adminEnd(ctx, s.gameId)
+        const late = await voteAs(s.gameId, b, chars.get(b.id))
+        const late2 = await voteAs(s.gameId, c, chars.get(c.id), false)
+        await sleep(600)
+        const seen = (ev) => a.rt.received(ev, { since: m.get(a), channel: s.gameCh }).length
+        const recap = await api.get('/games/:game/recap', { params: { game: s.gameId } })
+        ctx.check(first.status === 200 && end.status === 200 && late.status === 409 && late2.status === 409
+            && seen('game.ended') === 1 && seen('round.started') === 0 && seen('characters.redrawn') === 0
+            && recap.status === 200 && recap.data.ended_by_admin === true && recap.data.stats.length === 3,
+        'E6 arrêt admin pendant le vote : votes suivants refusés, ni tour ni nouveau tirage, une seule fin, récap « arrêtée » à 3 lignes',
+        { vote1: first.status, fin: end.status, votes_apres: [late.status, late.data?.message, late2.status], fins: seen('game.ended'), rounds: seen('round.started'), tirages: seen('characters.redrawn'), recap: [recap.status, recap.data?.ended_by_admin, recap.data?.stats?.length] })
+        closeAll(s)
+    }
+
+    // E6 : arrêt admin pendant un tirage de carte (« Je ne sais pas »)
+    const e6draw = async () => {
+        const s = await readyGame(ctx, 3, 'e6d')
+        const r = round(s)
+        const cur = current(s)
+        const target = s.bots.find((b) => b.id !== cur.id)
+        const q = await api.post('/games/:game/rounds/:round/question', { params: routes(s, r.id), body: { player_id: cur.id, target_player_id: target.id, question: 'Vit-il sous l\'eau ?' }, expect: 200 })
+        await api.post(`${ACT}/answer`, { params: routes(s, r.id, q.data.action.id), body: { player_id: target.id, answer: 'dont_know' }, expect: 200 })
+        const m = marks(s.bots)
+        const end = await adminEnd(ctx, s.gameId)
+        const draw = await api.post(`${ACT}/draw`, { params: routes(s, r.id, q.data.action.id), body: { player_id: cur.id, card: 0 } })
+        await sleep(36_000) // au-delà de l'échéance du tirage (30 s) : sa minuterie ne doit plus rien faire
+        const b0 = s.bots[0]
+        const seen = (ev) => b0.rt.received(ev, { since: m.get(b0), channel: s.gameCh }).length
+        const st = await state(ctx, s.gameId)
+        ctx.check(end.status === 200 && draw.status === 409 && seen('game.ended') === 1 && seen('round.started') === 0 && seen('card.draw.finished') === 0 && st.status === 'finished',
+            'E6 arrêt admin pendant un tirage de carte : tirage refusé ensuite, l\'échéance ne fait plus avancer le tour, une seule fin',
+            { fin: end.status, tirage: [draw.status, draw.data?.message], fins: seen('game.ended'), rounds: seen('round.started'), tirage_clos: seen('card.draw.finished'), statut: st.status })
+        closeAll(s)
+    }
+
+    // E2 : accusation qui termine la partie confirmée pendant qu'un joueur quitte
+    // la partie (exclusion volontaire), qui la termine aussi. 6 courses.
+    const e2 = async () => {
+        const runs = []
+        for (let i = 0; i < 6; i++) {
+            const s = await readyGame(ctx, 3, `e2r${i}`)
+            const cur = current(s)
+            const orphanId = [...s.oracle.entries()].find(([, o]) => o.isOrphan)?.[0]
+            let accused
+            let leaver
+            if (cur.id !== orphanId) {
+                accused = s.byId.get(orphanId) // l'orphelin éliminé : la paire du joueur gagne
+                leaver = s.byId.get(s.oracle.get(cur.id).partnerId) // son départ fait gagner l'orphelin
+            } else {
+                accused = s.bots.find((b) => b.id !== cur.id)
+                leaver = s.byId.get(s.oracle.get(accused.id).partnerId)
+            }
+            const r = round(s)
+            const acc = await api.post('/games/:game/rounds/:round/accusation', {
+                params: routes(s, r.id), body: { player_id: cur.id, target_player_id: accused.id, character_name: s.oracle.get(accused.id).character }, expect: 200,
+            })
+            const m = marks(s.bots)
+            const race = await parallel([
+                () => api.post(`${ACT}/confirm`, { params: routes(s, r.id, acc.data.action.id), body: { player_id: accused.id, confirmed: true } }),
+                () => exclude(s, leaver, leaver),
+            ])
+            await sleep(700)
+            const ends = s.bots.map((b) => b.rt.received('game.ended', { since: m.get(b), channel: s.gameCh }).length)
+            const recap = await api.get('/games/:game/recap', { params: { game: s.gameId } })
+            runs.push({ cas: cur.id === orphanId ? 'orphelin accuse' : 'paire accuse', statuts: race.map((x) => x.status), fins: ends, lignes: recap.data?.stats?.length, gagnants: recap.data?.winners?.length })
+            if (recap.status !== 200) await adminEnd(ctx, s.gameId)
+            closeAll(s)
+        }
+        // Refus attendus : 409 (partie close) ou 404 (accusation annulée, donc supprimée, par le départ)
+        ctx.check(runs.every((x) => x.fins.every((n) => n === 1) && x.lignes === 3 && x.statuts.includes(200) && x.statuts.every((st) => [200, 404, 409].includes(st))),
+            'E2 accusation finale confirmée et départ volontaire simultanés (6 courses) : une seule fin, 3 lignes de score, aucune erreur', runs)
+        ctx.observe('E2', runs.map((x) => `${x.cas} → confirmation ${x.statuts[0]}, départ ${x.statuts[1]}`).join(' ; '))
+    }
+
+    // D5 : joueur hors ligne alors que la partie ne l'attend pas
+    const d5 = async () => {
+        const s = await readyGame(ctx, 5, 'd5')
+        const cur = current(s)
+        const X = s.bots.find((b) => b.id !== cur.id && b.id !== s.host.id && b.id !== nextAfter(s, cur.id))
+        X.disconnect()
+        const leftAt = Date.now()
+        await sleep(600)
+        const online = s.bots.filter((b) => b !== X)
+        const r = round(s)
+        const tgt = online.find((b) => b.id !== cur.id)
+        let m = marks(online)
+        const q = await api.post('/games/:game/rounds/:round/question', { params: routes(s, r.id), body: { player_id: cur.id, target_player_id: tgt.id, question: 'Est-il célèbre ?' } })
+        const a = q.status === 200 ? await api.post(`${ACT}/answer`, { params: routes(s, r.id, q.data.action.id), body: { player_id: tgt.id, answer: 'yes' } }) : q
+        const advanced = await everyone([s.host], s.gameCh, 'round.started', { since: m }).then(() => true, () => false)
+        s.state = await state(ctx, s.gameId)
+        const cur2 = current(s)
+        const skip = await api.post('/games/:game/skip-turn', { params: { game: s.gameId }, body: { player_id: s.host.id } })
+        ctx.check(q.status === 200 && a.status === 200 && advanced && cur2.id !== X.id && skip.status === 409,
+            'D5 joueur hors ligne que la partie n\'attend pas : le jeu continue (question, réponse, tour suivant), rien à débloquer',
+            { question: q.status, reponse: a.status, tour_suivant: advanced, passer: [skip.status, skip.data?.message] })
+
+        // La partie l'attend dès qu'on l'interroge : réponse obligatoire, l'exclure débloque
+        const r2 = round(s)
+        const q2 = await api.post('/games/:game/rounds/:round/question', { params: routes(s, r2.id), body: { player_id: cur2.id, target_player_id: X.id, question: 'Porte-t-il des lunettes ?' } })
+        const skip2 = await api.post('/games/:game/skip-turn', { params: { game: s.gameId }, body: { player_id: s.host.id, expected_reason: 'answer', expected_player_id: X.id, expected_action_id: q2.data?.action?.id } })
+        const decider = s.host
+        m = marks([decider])
+        const awaySeconds = ((Date.now() - leftAt) / 1000).toFixed(1)
+        const ex = await exclude(s, X, decider)
+        const [ev] = await everyone([decider], s.gameCh, 'player.excluded', { since: m }).catch(() => [null])
+        const after = await state(ctx, s.gameId)
+        ctx.check(q2.status === 200 && skip2.status === 409 && ex.status === 200 && ev?.data?.cancelled_action_id === q2.data?.action?.id && after.current_round.current_player_id === cur2.id,
+            'D5 question posée à l\'absent : passer refusé (réponse obligatoire) ; l\'exclure annule la question et le questionneur rejoue',
+            { question: q2.status, passer: [skip2.status, skip2.data?.message], exclure: [ex.status, ex.data?.message], annulee: ev?.data?.cancelled_action_id, rejoue: after.current_round.current_player_id === cur2.id })
+        ctx.observe('D5', `exclusion d'un joueur hors ligne depuis ${awaySeconds} s → ${ex.status} (le serveur ne vérifie que la présence ; les 30 s d'attente sont celles du front)`)
+        await adminEnd(ctx, s.gameId)
+        closeAll(s)
+    }
+
+    // E3 : ex æquo au classement (partie arrêtée au premier round : tous à égalité)
+    const e3 = async () => {
+        const s = await readyGame(ctx, 4, 'e3')
+        await adminEnd(ctx, s.gameId)
+        const recap = (await api.get('/games/:game/recap', { params: { game: s.gameId }, expect: 200 })).data
+        await api.patch('/admin/players/:player/validation', { params: { player: s.host.id }, body: { validated: true }, admin: true, expect: 200 })
+        const board = (await api.get('/history/leaderboard', { headers: { 'X-Profile-Token': api.tokens.get(s.host.id) }, expect: 200 })).data.leaderboard
+        const mine = board.filter((row) => s.bots.some((b) => b.pseudo === row.pseudo))
+        const totals = new Set(mine.map((row) => row.total_score))
+        const ranks = new Set(mine.map((row) => row.rank))
+        const rank = mine[0]?.rank
+        const group = board.filter((row) => row.rank === rank).length
+        const next = board.find((row, i) => i > board.findIndex((x) => x.rank === rank) && row.rank !== rank)
+        ctx.check(mine.length === 4 && totals.size === 1 && ranks.size === 1 && (!next || next.rank === rank + group),
+            'E3 égalité au score : les ex æquo partagent leur rang au classement, le rang suivant saute d\'autant (1, 2, 2, 4)',
+            { lignes: mine.length, totaux: [...totals], rangs: [...ranks], groupe: group, rang_suivant: next?.rank ?? null })
+        ctx.observe('E3', `récap d'une partie arrêtée au premier round : scores ${recap.stats.map((x) => x.score).join(', ')} (l'écran de fin numérote par position)`)
+        closeAll(s)
+    }
+
+    await Promise.all([e6vote(), e6draw(), e2(), d5(), e3()])
+}
+
+// ─── B2 / B3 — catalogue trop petit au lancement, binôme désactivé en cours ───
+// Réduit un cosmos en désactivant des binômes (PATCH /admin/binomes), puis
+// rétablit exactement ceux qu'il a désactivés. À lancer seul : il change le
+// catalogue jouable de toute la base de test pendant quelques secondes.
+
+export async function catalog(ctx) {
+    const { api } = ctx
+    const settings = async () => (await api.get('/admin/settings', { admin: true, expect: 200 })).data
+    const key = (b) => `${b.universe_id}:${b.level_affectation}`
+    const before = await settings()
+    const disabledBefore = before.binomes.filter((b) => !b.is_enabled).map(key).sort()
+    const cos = before.cosmos.filter((c) => c.is_enabled && c.playable_universe_count >= 3).sort((x, y) => x.playable_universe_count - y.playable_universe_count)[0]
+    if (!cos) {
+        ctx.observe('B2', 'aucun cosmos activé d\'au moins 3 univers jouables : non joué')
+        return
+    }
+    const active = before.binomes.filter((b) => b.cosmos_id === cos.id && b.is_enabled)
+    const universes = [...new Set(active.map((b) => b.universe_id))]
+    const off = new Set() // binômes désactivés par la sonde (clés), rétablis à la fin
+    const setBinome = (b, enabled) => api.patch('/admin/binomes', { body: { universe_id: b.universe_id, level_affectation: b.level_affectation, is_enabled: enabled }, admin: true, expect: 200 })
+    const disableUniverse = async (u) => {
+        for (const b of active.filter((x) => x.universe_id === u && !off.has(key(x)))) {
+            await setBinome(b, false)
+            off.add(key(b))
+        }
+    }
+    const enableUniverse = async (u) => {
+        for (const b of active.filter((x) => x.universe_id === u && off.has(key(x)))) {
+            await setBinome(b, true)
+            off.delete(key(b))
+        }
+    }
+    const chars = (await api.get('/characters', { admin: true, expect: 200 })).data
+    const universeOf = new Map((chars.characters ?? chars.data ?? chars).map((c) => [c.id, c.universe_id]))
+    const held = async (gameId) => [...new Set([...(await oracle(ctx, gameId)).values()].map((o) => universeOf.get(o.characterId)))]
+    const room = async (prefix) => {
+        const s = await setupRoom(ctx, 3, prefix)
+        const set = await api.patch('/rooms/:room/settings', { params: { room: s.room.id }, body: { player_id: s.host.id, game_mode: 'cosmos', cosmos_id: cos.id } })
+        for (const b of s.bots) await api.patch('/rooms/:room/ready', { params: { room: s.room.id }, body: { player_id: b.id, ready: true }, expect: 200 })
+        return { s, set }
+    }
+    const vote = (gameId, b, characterId, accepted) =>
+        api.post('/games/:game/character-vote', { params: { game: gameId }, body: { player_id: b.id, character_id: characterId, accepted } })
+
+    try {
+        // B2 : un seul univers jouable pour 3 joueurs (2 équipes)
+        for (const u of universes.slice(1)) await disableUniverse(u)
+        {
+            const { s, set } = await room('b2c')
+            const start = await api.post('/rooms/:room/start', { params: { room: s.room.id }, body: { player_id: s.host.id } })
+            if (start.status === 201) ctx.created.games.add(start.data.game_id)
+            ctx.check(set.status === 200 && start.status === 422 && /univers/.test(start.data?.message ?? ''),
+                'B2 cosmos réduit à 1 univers jouable pour 3 joueurs : lancement refusé avec un message clair', { reglage: set.status, start: start.status, message: start.data?.message })
+            closeAll(s)
+        }
+
+        // B3 : 3 univers jouables, l'admin en désactive un pendant le vote
+        for (const u of universes.slice(1, 3)) await enableUniverse(u)
+        const { s } = await room('b3c')
+        const started = await api.post('/rooms/:room/start', { params: { room: s.room.id }, body: { player_id: s.host.id }, expect: 201 })
+        s.gameId = started.data.game_id
+        s.gameCh = `game.${s.gameId}`
+        ctx.created.games.add(s.gameId)
+        for (const b of s.bots) await b.sub(s.gameCh)
+        const charOf = async (b) => (await myCharacter(ctx, s.gameId, b)).id
+        const first = new Map()
+        for (const b of s.bots) first.set(b.id, await charOf(b))
+        const [hu] = await held(s.gameId)
+        await disableUniverse(hu)
+        const kept = []
+        for (const b of s.bots) kept.push((await charOf(b)) === first.get(b.id))
+        let m = marks(s.bots)
+        const [asker, ...others] = s.bots
+        const votes1 = [await vote(s.gameId, asker, first.get(asker.id), false)]
+        for (const b of others) votes1.push(await vote(s.gameId, b, first.get(b.id), true))
+        const redrawn = await everyone([s.host], s.gameCh, 'characters.redrawn', { since: m }).then(() => true, () => false)
+        const held2 = await held(s.gameId)
+        ctx.check(kept.every(Boolean) && votes1.every((x) => x.status === 200) && redrawn && !held2.includes(hu),
+            'B3 binôme désactivé pendant le vote : la partie garde ses personnages, et le nouveau tirage ne le redonne pas',
+            { personnages_gardes: kept, votes: votes1.map((x) => x.status), retirage: redrawn, univers_desactive_redonne: held2.includes(hu) })
+
+        // L'admin en désactive un second : il ne reste qu'un univers jouable pour 2 équipes
+        await disableUniverse(held2[0])
+        const second = new Map()
+        for (const b of s.bots) second.set(b.id, await charOf(b))
+        const [, asker2, last] = s.bots
+        const [voter3] = s.bots.filter((b) => b !== asker2 && b !== last)
+        m = marks(s.bots)
+        const v1 = await vote(s.gameId, asker2, second.get(asker2.id), false)
+        const v2 = await vote(s.gameId, voter3, second.get(voter3.id), true)
+        const v3 = await vote(s.gameId, last, second.get(last.id), true)
+        const settled = await everyone([s.host], s.gameCh, v3.status === 200 ? 'characters.redrawn' : 'never', { since: m, timeout: 1500 }).then(() => true, () => false)
+        ctx.check(v1.status === 200 && v2.status === 200 && v3.status === 200,
+            'B3 catalogue devenu trop petit pendant le vote : le dernier vote est accepté et le vote se conclut',
+            { demande: v1.status, vote2: v2.status, dernier_vote: [v3.status, v3.data?.message], conclu: settled })
+        if (v3.status !== 200) {
+            const retry = await vote(s.gameId, last, second.get(last.id), true)
+            const again = await vote(s.gameId, asker2, second.get(asker2.id), true)
+            ctx.observe('B3', `vote bloqué : nouvel essai du dernier votant → ${retry.status} « ${retry.data?.message} » ; le demandeur ne peut pas revenir sur sa demande → ${again.status} « ${again.data?.message} »`)
+            await enableUniverse(held2[0])
+            const unblock = await vote(s.gameId, last, second.get(last.id), true)
+            ctx.observe('B3', `après rétablissement du binôme par l'admin, le dernier vote → ${unblock.status}`)
+        }
+        await adminEnd(ctx, s.gameId)
+        closeAll(s)
+    } finally {
+        for (const b of active.filter((x) => off.has(key(x)))) await setBinome(b, true)
+        const after = (await settings()).binomes.filter((b) => !b.is_enabled).map(key).sort()
+        ctx.check(JSON.stringify(after) === JSON.stringify(disabledBefore), 'B2/B3 réglages admin rétablis à l\'identique après la sonde',
+            { desactives_avant: disabledBefore.length, desactives_apres: after.length })
+    }
 }

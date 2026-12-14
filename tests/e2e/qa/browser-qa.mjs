@@ -919,7 +919,88 @@ async function n13() {
     for (const b of others) if (b.rt && !b.rt.closed) b.rt.close()
 }
 
-const SCENARIOS = { n1, n2, n3, n4, n5, n6, n7, n8, n8slow: () => n8({ waitLoaded: true }), n9, n11, n12, n13 }
+// ─── N14 (D4 / E3) : autre profil ouvert dans le même navigateur ; ex æquo ───
+
+async function n14() {
+    const s = await setupRoom(ctx, 2, 'n14h')
+    const A = await joinBot('n14a', s.room)
+    await readyAll(s.room.id, [...s.bots, A])
+    await present(A, s)
+    const gameId = (await api.post('/rooms/:room/start', { params: { room: s.room.id }, body: { player_id: s.host.id }, expect: 201 })).data.game_id
+    ctx.created.games.add(gameId)
+    A.rt.close()
+    for (const b of [...s.bots, A]) await vote(gameId, b)
+    const { context } = await newPlayerContext()
+    const tab1 = await context.newPage()
+    watch(tab1, 'N14-A')
+    await openAs(tab1, await identity(A), { roomId: s.room.id, gameCode: s.room.code, playerId: A.id, hostId: s.host.id, isHost: false, gameId }, `/game/${gameId}`)
+    await tab1.getByText(/À toi de deviner|Question ou accusation/).first().waitFor({ timeout: 10_000 })
+
+    // Le tour passe à A (dernier id) : les bots s'interrogent
+    let st = await state(ctx, gameId)
+    for (let i = 0; i < 3 && st.current_round.current_player_id !== A.id; i++) {
+        const cur = st.current_round.current_player_id
+        const target = st.players.find((p) => p.id !== cur && p.id !== A.id)
+        const q = await api.post('/games/:game/rounds/:round/question', { params: { game: gameId, round: st.current_round.id }, body: { player_id: cur, target_player_id: target.id, question: 'Pour passer le tour ?' }, expect: 200 })
+        await api.post('/games/:game/rounds/:round/actions/:action/answer', { params: { game: gameId, round: st.current_round.id, action: q.data.action.id }, body: { player_id: target.id, answer: 'yes' }, expect: 200 })
+        st = await state(ctx, gameId)
+    }
+    await tab1.getByRole('button', { name: /Poser une question/ }).waitFor({ timeout: 10_000 })
+
+    // D4 : dans un second onglet du même navigateur, on se déconnecte puis on ouvre un autre profil
+    const tab2 = await context.newPage()
+    watch(tab2, 'N14-B')
+    await tab2.goto(`${base}/profil`)
+    await tab2.getByRole('button', { name: /Se déconnecter/ }).click()
+    await tab2.waitForURL((u) => !u.pathname.endsWith('/profil'), { timeout: 8000 })
+    await tab2.goto(`${base}/connexion`)
+    await tab2.getByPlaceholder('Ton pseudo').fill(ctx.pseudo('n14b'))
+    await tab2.locator('.login-card form button[type=submit]').click()
+    await tab2.waitForURL(/\/profil/, { timeout: 8000 }).catch(() => {})
+    const idB = await tab2.evaluate(() => JSON.parse(localStorage.getItem('profile') ?? 'null')?.player?.id ?? null)
+    if (idB) ctx.created.players.add(idB)
+
+    // Retour sur l'onglet de A, toujours ouvert sur la partie : il pose sa question
+    await tab1.bringToFront()
+    const sent = tab1.waitForResponse((r) => /\/rounds\/\d+\/question$/.test(r.url()), { timeout: 8000 }).catch(() => null)
+    await tab1.getByRole('button', { name: /Poser une question/ }).click()
+    const m = tab1.locator('.modal.show')
+    await m.locator('.target-chip').first().click()
+    await m.getByPlaceholder('Pose ta question !').fill('Est-il gentil ?')
+    await m.getByRole('button', { name: 'Poser la question' }).click()
+    const res = await sent
+    await sleep(800)
+    const shown = await m.locator('.modal-error').innerText().catch(() => '')
+    const recorded = (await state(ctx, gameId)).actions.filter((a) => a.round_id === st.current_round.id && a.player?.id === A.id).length
+    const members = await s.host.rt.subscribe(`game.${gameId}`).catch(() => null)
+    const aOnline = Array.isArray(members) ? members.some((x) => x.id === A.id) : null
+    ok(res && res.status() >= 400 && recorded === 0, 'D4', 'autre profil ouvert dans un second onglet : l\'action de l\'onglet de A est refusée, rien n\'est joué sous la mauvaise identité',
+        { statut: res?.status(), enregistre: recorded })
+    observe('D4', `message affiché à A : « ${shown || '(aucun)'} » ; A reste « en ligne » pour les autres : ${aOnline}`)
+    await shot(tab1, 'n14-autre-profil')
+    await tab1.reload()
+    await sleep(2500)
+    const where = new URL(tab1.url()).pathname
+    const who = await tab1.evaluate(() => JSON.parse(localStorage.getItem('profile') ?? 'null')?.player?.id ?? null)
+    observe('D4', `après rechargement, l'onglet de A est sur ${where.replace(/\d+/g, '{id}')} sous le profil ${who === A.id ? 'A' : who === idB ? 'B' : String(who)}`)
+    await tab2.close()
+
+    // E3 : partie arrêtée au premier round, tous à égalité : écran de fin
+    await adminEnd(gameId)
+    await openAs(tab1, await identity(A), { roomId: s.room.id, gameCode: s.room.code, playerId: A.id, hostId: s.host.id, isHost: false, gameId }, `/game/${gameId}`)
+    await tab1.locator('.scoreboard-row').first().waitFor({ timeout: 20_000 })
+    const rows = await tab1.locator('.scoreboard-row').evaluateAll((els) => els.map((el) => ({
+        rang: el.querySelector('.scoreboard-rank')?.textContent.trim(),
+        score: el.querySelector('.scoreboard-score')?.textContent.trim(),
+    })))
+    const tiedApart = rows.some((r, i) => rows.some((o, j) => j !== i && o.score === r.score && o.rang !== r.rang))
+    ok(rows.length === 3 && !tiedApart, 'E3', 'écran de fin : des joueurs à égalité de points ont le même rang (comme au classement)', rows)
+    await shot(tab1, 'n14-ex-aequo')
+    await context.close()
+    for (const b of s.bots) if (b.rt && !b.rt.closed) b.rt.close()
+}
+
+const SCENARIOS = { n1, n2, n3, n4, n5, n6, n7, n8, n8slow: () => n8({ waitLoaded: true }), n9, n11, n12, n13, n14 }
 for (const name of only ?? Object.keys(SCENARIOS)) {
     console.log(`▶ ${name}`)
     const t = Date.now()

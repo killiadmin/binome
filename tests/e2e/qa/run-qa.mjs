@@ -2,7 +2,7 @@
 // Audit QA — exécution des sondes API + WebSocket sur le serveur de TEST
 // (tests/e2e/rust-stack.sh, 127.0.0.1:18101, copie de base). Jamais la production.
 //
-//   node tests/e2e/qa/run-qa.mjs [--only rooms,voteBlock,postEnd,blockers,gameplay,restartDuringDraw,realtime,security]
+//   node tests/e2e/qa/run-qa.mjs [--only rooms,voteBlock,postEnd,blockers,gameplay,realtime,security,attribution,misc,gaps,catalog,restartDuringDraw]
 //
 // Écrit tests/e2e/results/qa-api-<date>.json (vérifications + observations).
 // Nettoyage par ids exacts de ce qui a été créé.
@@ -13,7 +13,7 @@ import * as probes from './api-probes.mjs'
 
 const args = process.argv.slice(2)
 const only = args.includes('--only') ? args[args.indexOf('--only') + 1].split(',') : null
-const ORDER = ['rooms', 'voteBlock', 'postEnd', 'blockers', 'gameplay', 'realtime', 'security', 'attribution', 'misc', 'restartDuringDraw']
+const ORDER = ['rooms', 'voteBlock', 'postEnd', 'blockers', 'gameplay', 'realtime', 'security', 'attribution', 'misc', 'gaps', 'catalog', 'restartDuringDraw']
 const selected = only ?? ORDER
 
 const target = TARGETS.rust()

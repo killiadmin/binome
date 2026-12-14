@@ -164,7 +164,8 @@ Réglées dans le lobby (`PATCH /rooms/{room}/settings` : `reveal_to_eliminated`
 La partie est **en pause** quand le joueur qu'elle attend est hors ligne (le joueur dont c'est le
 tour, la cible d'une question ou d'une accusation en attente, ou le questionneur qui doit tirer sa
 carte). Un autre joueur déconnecté ne bloque rien tant que ce n'est pas à lui. **Seul l'hôte**
-(`rooms.created_by`) peut débloquer. Le front n'affiche les boutons qu'après 30 s de déconnexion.
+(`rooms.created_by`), ou son délégué s'il est absent (ci-dessous), peut débloquer. Le front
+n'affiche les boutons qu'après 30 s de déconnexion.
 
 **Hôte absent : un délégué décide à sa place** (audit QA-04, lot 5). Si l'hôte est absent de
 `game.{id}` depuis au moins 30 s (`common::HOST_GRACE_SECONDS`, durée mesurée **par le serveur** :

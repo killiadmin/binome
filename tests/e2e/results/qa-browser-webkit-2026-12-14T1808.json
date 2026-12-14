@@ -1,0 +1,54 @@
+{
+  "results": [
+    {
+      "ok": true,
+      "id": "D4",
+      "message": "autre profil ouvert dans un second onglet : l'action de l'onglet de A est refusée, rien n'est joué sous la mauvaise identité",
+      "detail": {
+        "statut": 403,
+        "enregistre": 0
+      }
+    },
+    {
+      "ok": false,
+      "id": "E3",
+      "message": "écran de fin : des joueurs à égalité de points ont le même rang (comme au classement)",
+      "detail": [
+        {
+          "rang": "🥇",
+          "score": "1 pts"
+        },
+        {
+          "rang": "🥈",
+          "score": "1 pts"
+        },
+        {
+          "rang": "🥉",
+          "score": "1 pts"
+        }
+      ]
+    },
+    {
+      "ok": true,
+      "id": "JS",
+      "message": "aucune erreur JavaScript ni réponse 5xx dans les pages",
+      "detail": []
+    }
+  ],
+  "observations": [
+    {
+      "id": "D4",
+      "text": "message affiché à A : « Tu ne peux agir qu'en ton propre nom. » ; A reste « en ligne » pour les autres : true"
+    },
+    {
+      "id": "D4",
+      "text": "après rechargement, l'onglet de A est sur /binome/ sous le profil B"
+    },
+    {
+      "id": "JS",
+      "text": "vus depuis la page : aucun rejet ni exception non interceptés"
+    }
+  ],
+  "problems": [],
+  "shots": "/private/tmp/claude-501/s/222175658532/scratchpad/qa/shots-gaps-webkit"
+}
