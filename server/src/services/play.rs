@@ -719,9 +719,18 @@ fn assert_decider(c: &impl Q, env: &Env, g: &Game, player_id: i64) -> AppResult<
 }
 
 /// Présence en mémoire : le joueur doit être hors ligne.
+/// Le joueur est hors ligne depuis au moins [`AFK_GRACE_SECONDS`] (O7).
 fn assert_offline(env: &Env, game_id: i64, p: &Player) -> AppResult<()> {
-    if env.hub.is_online(&game_channel(game_id), p.id) {
+    let Some(away) = env.hub.offline_for(&game_channel(game_id), p.id) else {
         return Err(AppError::rule(format!("{} est de nouveau connecté : laisse-lui le temps de jouer.", p.pseudo)));
+    };
+    let away = away.as_secs();
+    if away < AFK_GRACE_SECONDS {
+        return Err(AppError::rule(format!(
+            "{} vient de se déconnecter : attends encore {} s, il revient peut-être.",
+            p.pseudo,
+            AFK_GRACE_SECONDS - away
+        )));
     }
     Ok(())
 }
@@ -880,12 +889,13 @@ pub fn correct_answer(tx: &Transaction, game_id: i64, action_id: i64, input: &In
     Ok(Out::ok(respond(&a)).event(event))
 }
 
-/// Un joueur hors ligne peut être exclu (le front laisse 30 s). Connecté, seulement
+/// Un joueur hors ligne peut être exclu après AFK_GRACE_SECONDS (mesurées par le
+/// serveur, O7). Connecté, seulement
 /// s'il est celui que la partie attend, depuis INACTIVE_SECONDS (audit QA-10) ;
 /// jamais pendant le vote des personnages.
 fn assert_excludable(c: &impl Q, env: &Env, g: &Game, target: &Player) -> AppResult<()> {
     if !env.hub.is_online(&game_channel(g.id), target.id) {
-        return Ok(());
+        return assert_offline(env, g.id, target);
     }
     let online = || AppError::rule(format!("{} est de nouveau connecté : laisse-lui le temps de jouer.", target.pseudo));
     if g.voting() {
@@ -1160,6 +1170,7 @@ mod tests {
     #[test]
     fn skip_turn_checks_what_the_host_saw() {
         let (dir, db, env) = table("passe");
+        env.hub.age(Duration::from_secs(31)); // tous hors ligne depuis plus de 30 s (O7)
         db.with_writer(|c| {
             let tx = c.transaction()?;
             tx.execute(
@@ -1321,6 +1332,7 @@ mod tests {
     fn excluding_the_last_voter_closes_the_vote() {
         let (dir, db, env) = vote_table("vote");
         let _rx = online(&env, "game.50", &[1, 2, 3, 4]);
+        env.hub.age(Duration::from_secs(31)); // Eve (5) hors ligne depuis plus de 30 s
         db.with_writer(|c| {
             let tx = c.transaction()?;
             tx.execute("UPDATE binome_player SET character_vote = 'accepted' WHERE player_id IN (1, 2, 3, 4)", [])?;
@@ -1347,6 +1359,7 @@ mod tests {
     fn a_redraw_after_an_exclusion_keeps_the_excluded_pair() {
         let (dir, db, env) = vote_table("retirage");
         let _rx = online(&env, "game.50", &[1, 2, 5]);
+        env.hub.age(Duration::from_secs(31)); // Cid (3) hors ligne depuis plus de 30 s
         db.with_writer(|c| {
             let tx = c.transaction()?;
             let out = exclude(&tx, &env, 50, 3, &by(1, json!({ "player_id": 1 })))?;
@@ -1363,6 +1376,62 @@ mod tests {
             let alive: Vec<&Seat> = seated.iter().filter(|s| !s.is_eliminated).collect();
             assert_eq!(alive.len(), 3);
             assert!(alive.iter().all(|s| s.universe_id != 2 && s.character_vote.is_none()), "univers 2 pris, votes remis à zéro");
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ─── Lot 8 (O7, QA-18) ───────────────────────────────────────────────────────
+
+    /// O7 : passer le tour d'un absent ou l'exclure attend 30 s d'absence, mesurées
+    /// par le serveur : un rechargement de page ou une micro-coupure ne suffit pas.
+    #[test]
+    fn an_absent_player_is_given_thirty_seconds() {
+        let (dir, db, env) = table("absent");
+        let _rx = online(&env, "game.50", &[1, 3, 4]);
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            // Bea (2) doit jouer et vient de perdre sa connexion
+            let early = refused(skip_turn(&tx, &env, 50, &by(1, json!({ "player_id": 1 }))));
+            assert!(early.contains("Bea vient de se déconnecter : attends encore"), "{early}");
+            assert!(refused(exclude(&tx, &env, 50, 2, &by(1, json!({ "player_id": 1 })))).contains("vient de se déconnecter"));
+            env.hub.age(Duration::from_secs(31));
+            skip_turn(&tx, &env, 50, &by(1, json!({ "player_id": 1 })))?;
+            assert_eq!(tx.one::<i64>("SELECT current_player_id FROM rounds WHERE id = 60", [])?, 3, "tour de Bea passé");
+            Ok(())
+        })
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// QA-18 : pendant le vote, l'admin a désactivé des binômes et il ne reste plus
+    /// assez d'univers pour un nouveau tirage. Le dernier vote conclut quand même :
+    /// chacun garde son personnage, aucune demande de changement n'est décomptée.
+    #[test]
+    fn the_vote_ends_when_no_redraw_is_possible() {
+        let (dir, db, env) = vote_table("sans-retirage");
+        let _rx = online(&env, "game.50", &[1, 2, 3, 4, 5]);
+        db.with_writer(|c| {
+            let tx = c.transaction()?;
+            // Un seul univers jouable pour 3 équipes
+            tx.execute("UPDATE characters SET hidden = 1 WHERE universe_id <> 1", [])?;
+            let vote = |who: i64, character: i64, accepted: bool| {
+                let body = json!({ "player_id": who, "character_id": character, "accepted": accepted });
+                crate::services::game::vote_character(&tx, &env, 50, &by(who, body))
+            };
+            for (who, character, accepted) in [(1, 1, true), (2, 2, true), (3, 3, false), (4, 4, true)] {
+                vote(who, character, accepted)?;
+            }
+            let out = vote(5, 5, true)?;
+            assert_eq!(names(&out), ["round.started", "character.vote.cast"]);
+            assert_eq!(out.events[1].data["characters_kept"], true);
+            assert_eq!(out.events[1].data["change_player_ids"], json!([3]));
+            assert!(tx.one::<Option<String>>("SELECT characters_confirmed_at FROM games WHERE id = 50", [])?.is_some(), "vote clos");
+            assert_eq!(tx.one::<i64>("SELECT draw_number FROM games WHERE id = 50", [])?, 1, "pas de nouveau tirage");
+            assert_eq!(tx.one::<i64>("SELECT character_id FROM binome_player WHERE player_id = 3", [])?, 3, "personnage gardé");
+            let g = game_or_404(&tx, 50)?;
+            assert_eq!(g.character_changes_left(3), crate::services::common::MAX_CHARACTER_CHANGES, "demande non décomptée");
             Ok(())
         })
         .unwrap();

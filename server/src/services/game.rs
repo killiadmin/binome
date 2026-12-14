@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use axum::http::StatusCode;
 use rand::seq::SliceRandom;
 use rusqlite::Transaction;
 use serde_json::{json, Value};
@@ -226,7 +227,7 @@ pub fn vote_character(tx: &Transaction, _env: &Env, game_id: i64, input: &Input)
     let mut events: Events = vec![];
     let (acc, change, _, total) = character_votes(tx, g.id)?;
     if acc.len() + change.len() < total {
-        events.push(vote_cast(&g, acc, change, g.draw_number));
+        events.push(vote_cast(&g, acc, change, g.draw_number, false));
     } else {
         settle_votes(tx, &g, &mut events)?;
     }
@@ -234,52 +235,75 @@ pub fn vote_character(tx: &Transaction, _env: &Env, game_id: i64, input: &Input)
     Ok(Out::message(if accepted { "Personnage accepté." } else { "Demande de changement enregistrée." }).with(events))
 }
 
-fn vote_cast(g: &Game, accepted: Vec<i64>, change: Vec<i64>, draw: i64) -> Event {
+/// `characters_kept` : le vote se conclut malgré des demandes de changement, faute
+/// de personnages pour un nouveau tirage (audit QA-18) ; chacun garde le sien.
+fn vote_cast(g: &Game, accepted: Vec<i64>, change: Vec<i64>, draw: i64, characters_kept: bool) -> Event {
     Event::on(
         game_channel(g.id),
         "character.vote.cast",
-        json!({ "game_id": g.id, "draw_number": draw, "accepted_player_ids": accepted, "change_player_ids": change }),
+        json!({
+            "game_id": g.id,
+            "draw_number": draw,
+            "accepted_player_ids": accepted,
+            "change_player_ids": change,
+            "characters_kept": characters_kept,
+        }),
     )
 }
 
 /// Clôt le vote si tous les joueurs encore en jeu ont voté : nouveau tirage si
 /// l'un d'eux demande à changer, sinon premier round. Appelé après chaque vote,
 /// et après une exclusion pendant le vote (le dernier attendu peut être l'exclu).
+/// Si le catalogue ne permet plus de nouveau tirage (binômes désactivés par
+/// l'admin pendant le vote, audit QA-18), le vote se conclut quand même : chacun
+/// garde son personnage, et aucune demande de changement n'est décomptée.
 pub(crate) fn settle_votes(tx: &Transaction, g: &Game, events: &mut Events) -> AppResult<()> {
     let (acc, change, change_chars, total) = character_votes(tx, g.id)?;
     if total == 0 || acc.len() + change.len() < total {
         return Ok(());
     }
     if !change.is_empty() {
-        let changes = redraw(tx, g, &change, &change_chars)?;
-        events.push(Event::on(
-            game_channel(g.id),
-            "characters.redrawn",
-            json!({
-                "game_id": g.id,
-                "draw_number": g.draw_number + 1,
-                "change_count": change.len(),
-                "change_player_ids": change,
-                "character_changes_left": changes_left_list(tx, &changes)?,
-            }),
-        ));
-    } else {
-        tx.run("UPDATE games SET characters_confirmed_at = ?1, updated_at = ?1 WHERE id = ?2", (now_db(), g.id))?;
-        create_round(tx, g.id, 1, events)?;
-        events.push(vote_cast(g, acc, vec![], g.draw_number));
+        if let Some(changes) = redraw(tx, g, &change, &change_chars)? {
+            events.push(Event::on(
+                game_channel(g.id),
+                "characters.redrawn",
+                json!({
+                    "game_id": g.id,
+                    "draw_number": g.draw_number + 1,
+                    "change_count": change.len(),
+                    "change_player_ids": change,
+                    "character_changes_left": changes_left_list(tx, &changes)?,
+                }),
+            ));
+            return Ok(());
+        }
     }
+    let kept = !change.is_empty();
+    tx.run("UPDATE games SET characters_confirmed_at = ?1, updated_at = ?1 WHERE id = ?2", (now_db(), g.id))?;
+    create_round(tx, g.id, 1, events)?;
+    events.push(vote_cast(g, acc, change, g.draw_number, kept));
     Ok(())
 }
 
 /// Nouveau tirage complet avec les mêmes joueurs (pas les spectateurs arrivés depuis).
-/// Chaque demandeur consomme une de ses demandes de changement. Renvoie la partie à jour.
+/// Chaque demandeur consomme une de ses demandes de changement. Renvoie la partie à jour,
+/// ou `None` sans rien écrire si le catalogue jouable n'a plus assez d'univers (QA-18).
 /// Un binôme éliminé pendant le vote (exclusion, audit QA-02) est gardé tel quel,
 /// et son univers n'est pas redonné : seuls les joueurs encore en jeu sont retirés.
-fn redraw(tx: &Transaction, g: &Game, askers: &[i64], rejected_now: &[i64]) -> AppResult<Game> {
+fn redraw(tx: &Transaction, g: &Game, askers: &[i64], rejected_now: &[i64]) -> AppResult<Option<Game>> {
     let seated = seats(tx, g.id)?;
     let players: Vec<i64> = seated.iter().filter(|s| !s.is_eliminated).map(|s| s.player_id).collect();
     let mut taken: Vec<i64> = seated.iter().filter(|s| s.is_eliminated).map(|s| s.universe_id).collect();
     taken.dedup();
+    // Une partie en cours a toujours son salon (ses joueurs ne peuvent pas le quitter)
+    let room = game_room(tx, g)?.ok_or_else(|| AppError::rule("Le salon de cette partie n'existe plus."))?;
+    // Faisable ? Même contrôle que le tirage, avant toute écriture. Sans écarter
+    // les refusés : `assign_binomes` se replie alors sur tout le catalogue.
+    match resolve_universes(tx, players.len().div_ceil(2), &room, &[], &taken) {
+        Ok(_) => {}
+        Err(AppError::Status(code, _)) if code == StatusCode::UNPROCESSABLE_ENTITY => return Ok(None),
+        Err(e) => return Err(e),
+    }
     let mut rejected = g.rejected_character_ids.clone();
     for id in rejected_now {
         if !rejected.contains(id) {
@@ -299,10 +323,8 @@ fn redraw(tx: &Transaction, g: &Game, askers: &[i64], rejected_now: &[i64]) -> A
         "UPDATE games SET draw_number = draw_number + 1, rejected_character_ids = ?1, character_changes = ?2, updated_at = ?3 WHERE id = ?4",
         (serde_json::to_string(&rejected).expect("json"), serde_json::to_string(&changes).expect("json"), now_db(), g.id),
     )?;
-    // Une partie en cours a toujours son salon (ses joueurs ne peuvent pas le quitter)
-    let room = game_room(tx, g)?.ok_or_else(|| AppError::rule("Le salon de cette partie n'existe plus."))?;
     assign_binomes(tx, g.id, &players, &room, &rejected, &taken)?;
-    game_or_404(tx, g.id)
+    game_or_404(tx, g.id).map(Some)
 }
 
 /// Demandes de changement restantes de chaque joueur assis, par id croissant.

@@ -1735,7 +1735,7 @@ $.message                                        string
 
 ### `POST /api/games/:game/skip-turn`
 
-Passer le tour d'un joueur déconnecté ; `expected_reason` / `expected_player_id` / `expected_action_id` facultatifs (blocage vu) : `409` si la partie attend autre chose — accès : hôte (ou délégué : hôte hors ligne depuis 30 s, premier joueur connecté dans l'ordre de passage)
+Passer le tour d'un joueur déconnecté depuis au moins 30 s (mesure du serveur, `409` avant) ; `expected_reason` / `expected_player_id` / `expected_action_id` facultatifs (blocage vu) : `409` si la partie attend autre chose — accès : hôte (ou délégué : hôte hors ligne depuis 30 s, premier joueur connecté dans l'ordre de passage)
 
 Statuts observés : `200`, `409`
 
@@ -1749,7 +1749,7 @@ $.reason                                         string
 
 ### `POST /api/games/:game/players/:player/exclude`
 
-Exclure un joueur (+ son binôme) : déconnecté, ou connecté mais attendu depuis 3 min ; aussi pendant le vote des personnages (déconnecté). `player` = soi : quitter la partie (« Abandonner ») — accès : hôte (ou délégué), ou le joueur lui-même
+Exclure un joueur (+ son binôme) : déconnecté depuis au moins 30 s (mesure du serveur), ou connecté mais attendu depuis 3 min ; aussi pendant le vote des personnages (déconnecté). `player` = soi : quitter la partie (« Abandonner ») — accès : hôte (ou délégué), ou le joueur lui-même
 
 Statuts observés : `200`, `409`
 

@@ -78,7 +78,13 @@ tous n'ont pas voté** (`binome_player.character_vote` : `null` | `accepted` | `
 - **Au moins une demande de changement** → binomes, univers et personnages sont **retirés pour
   tout le monde** (`games.draw_number` + 1) et chacun revote. Les personnages refusés sont notés
   dans `games.rejected_character_ids` et écartés des tirages suivants — sauf si le catalogue ne
-  suffit plus sans eux, auquel cas on tire sur tous les personnages.
+  suffit plus sans eux, auquel cas on tire sur tous les personnages. **Si aucun tirage n'est
+  possible** (l'administrateur a désactivé des binômes pendant le vote et il ne reste plus assez
+  d'univers jouables), le vote se conclut quand même : chacun **garde son personnage**, le round 1
+  démarre, la demande n'est pas décomptée et `character.vote.cast` porte `characters_kept: true`
+  (le front l'annonce : « Plus assez de personnages disponibles pour un nouveau tirage : chacun
+  garde le sien. »). Avant, le dernier vote était refusé (`422`) et la partie restait bloquée
+  (audit QA-18, lot 8).
 - **Tous ont accepté** → `games.characters_confirmed_at` est renseigné et le round 1 est créé.
 - Un vote est définitif pour le tirage en cours.
 - Chaque joueur dispose d'au plus **2 demandes de changement par partie**
@@ -95,7 +101,8 @@ tous n'ont pas voté** (`binome_player.character_vote` : `null` | `accepted` | `
   - **le lancement est refusé** (`409` « X est hors ligne : attends son retour, ou retire-le du
     salon. ») tant qu'un membre du salon n'est pas connecté à `room.{id}` ;
   - pendant le vote, l'hôte (ou son délégué, voir plus bas) peut **exclure un joueur hors ligne**
-    (bandeau « Vote en attente », bouton après 30 s), avec la règle d'exclusion habituelle : son
+    (bandeau « Vote en attente », après 30 s d'absence vérifiées par le serveur, voir plus bas),
+    avec la règle d'exclusion habituelle : son
     binôme est éliminé avec lui. Seuls les joueurs encore en jeu votent : si l'exclu était le
     dernier attendu, le vote se conclut aussitôt (`round.started` ou `characters.redrawn`).
     Un retirage ne concerne que les joueurs encore en jeu : le binôme exclu reste tel quel
@@ -144,6 +151,10 @@ tous n'ont pas voté** (`binome_player.character_vote` : `null` | `accepted` | `
 - Bonus de score : **+5 pour une victoire avec l'équipe intacte** — donc pour un binome complet
   ou pour l'orphelin — et **+3 pour un rescapé** qui gagne seul (sinon il pouvait finir à égalité
   avec des perdants). Constantes `WIN_BONUS_INTACT` / `WIN_BONUS_SURVIVOR` (`server/src/services/score.rs`).
+- **Écran de fin** : les joueurs sont classés par score et les **ex æquo partagent leur rang**
+  (deux premiers à égalité → 🥇 🥇 🥉), dans le tableau comme dans le texte « Partager » — même
+  règle que le classement général. « 1 pt », « 2 pts » (audit QA-19 et O9, lot 8 ; avant, le rang
+  suivait la position dans la liste).
 
 ### Joueurs éliminés (options de l'hôte, actives par défaut)
 Réglées dans le lobby (`PATCH /rooms/{room}/settings` : `reveal_to_eliminated`, `best_question_vote`) :
@@ -164,8 +175,14 @@ Réglées dans le lobby (`PATCH /rooms/{room}/settings` : `reveal_to_eliminated`
 La partie est **en pause** quand le joueur qu'elle attend est hors ligne (le joueur dont c'est le
 tour, la cible d'une question ou d'une accusation en attente, ou le questionneur qui doit tirer sa
 carte). Un autre joueur déconnecté ne bloque rien tant que ce n'est pas à lui. **Seul l'hôte**
-(`rooms.created_by`), ou son délégué s'il est absent (ci-dessous), peut débloquer. Le front
-n'affiche les boutons qu'après 30 s de déconnexion.
+(`rooms.created_by`), ou son délégué s'il est absent (ci-dessous), peut débloquer, et seulement
+quand le joueur attendu est absent depuis au moins **30 s** (`common::AFK_GRACE_SECONDS`) : passer
+son tour ou l'exclure avant renvoie `409` « X vient de se déconnecter : attends encore n s, il
+revient peut-être. ». La durée est mesurée **par le serveur**, comme celle de l'hôte
+(`Hub::offline_for`) ; après un redémarrage du serveur, elle part du redémarrage. Le front
+n'affiche les boutons qu'une fois ce délai écoulé. Avant le lot 8 de l'audit (observation O7), le
+délai n'existait que dans le front : un appel direct pouvait exclure un joueur dont la connexion
+venait de sauter.
 
 **Hôte absent : un délégué décide à sa place** (audit QA-04, lot 5). Si l'hôte est absent de
 `game.{id}` depuis au moins 30 s (`common::HOST_GRACE_SECONDS`, durée mesurée **par le serveur** :
@@ -404,6 +421,13 @@ s'il est protégé. L'onglet **Profil** n'apparaît qu'une fois connecté.
   direction, caractère de remplissage…) : refusé (`422`) à la création, à l'arrivée, à la
   connexion et au renommage, sinon deux joueurs s'afficheraient à l'identique. Les emojis
   composés (👩‍💻, ❤️) restent admis (audit QA, QA-16).
+- **Un seul profil par navigateur** : les onglets d'un même navigateur partagent la session
+  (`localStorage`). Si un autre onglet ouvre un autre profil, ou se déconnecte, une page de salon
+  ou de partie ouverte sous l'ancien profil le détecte (`profileSwitch`, événement `storage`) :
+  elle ferme sa connexion temps réel (l'ancien profil apparaît **hors ligne** aux autres au lieu
+  d'y rester connecté sans pouvoir jouer) et affiche « Autre profil ouvert » avec deux choix :
+  « Reprendre en tant que X » (déconnecte le profil courant de ce navigateur et ouvre la
+  connexion avec le pseudo X prérempli) ou « Retour à l'accueil » (audit QA-20, lot 8).
 - **Revenir dans son salon** : un membre qui retape le code de son salon (session locale perdue,
   retour à l'accueil après une partie) y retrouve sa place — `200` « Tu es de retour dans le
   salon. », sans nouvel event `player.joined` —, même salon verrouillé, complet ou en partie

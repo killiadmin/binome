@@ -1970,6 +1970,7 @@
     "$.accepted_player_ids[]": "int",
     "$.change_player_ids": "array",
     "$.change_player_ids[]": "int",
+    "$.characters_kept": "bool",
     "$.draw_number": "int",
     "$.game_id": "int"
   },

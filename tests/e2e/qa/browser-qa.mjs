@@ -960,29 +960,23 @@ async function n14() {
     const idB = await tab2.evaluate(() => JSON.parse(localStorage.getItem('profile') ?? 'null')?.player?.id ?? null)
     if (idB) ctx.created.players.add(idB)
 
-    // Retour sur l'onglet de A, toujours ouvert sur la partie : il pose sa question
-    await tab1.bringToFront()
-    const sent = tab1.waitForResponse((r) => /\/rounds\/\d+\/question$/.test(r.url()), { timeout: 8000 }).catch(() => null)
-    await tab1.getByRole('button', { name: /Poser une question/ }).click()
-    const m = tab1.locator('.modal.show')
-    await m.locator('.target-chip').first().click()
-    await m.getByPlaceholder('Pose ta question !').fill('Est-il gentil ?')
-    await m.getByRole('button', { name: 'Poser la question' }).click()
-    const res = await sent
-    await sleep(800)
-    const shown = await m.locator('.modal-error').innerText().catch(() => '')
-    const recorded = (await state(ctx, gameId)).actions.filter((a) => a.round_id === st.current_round.id && a.player?.id === A.id).length
+    // L'onglet de A, toujours ouvert sur la partie : il le dit, et A passe hors ligne
+    const notice = await tab1.getByText('Autre profil ouvert').first().waitFor({ timeout: 8000 }).then(() => true, () => false)
+    const text = notice ? await tab1.locator('.modal.show').innerText().catch(() => '') : ''
+    await sleep(1500)
     const members = await s.host.rt.subscribe(`game.${gameId}`).catch(() => null)
     const aOnline = Array.isArray(members) ? members.some((x) => x.id === A.id) : null
-    ok(res && res.status() >= 400 && recorded === 0, 'D4', 'autre profil ouvert dans un second onglet : l\'action de l\'onglet de A est refusée, rien n\'est joué sous la mauvaise identité',
-        { statut: res?.status(), enregistre: recorded })
-    observe('D4', `message affiché à A : « ${shown || '(aucun)'} » ; A reste « en ligne » pour les autres : ${aOnline}`)
+    ok(notice && aOnline === false && text.includes(A.pseudo),
+        'D4', 'autre profil ouvert dans un second onglet : la page de la partie l\'explique et le joueur passe hors ligne pour les autres',
+        { fenetre: notice, a_en_ligne: aOnline, texte: text.slice(0, 160) })
     await shot(tab1, 'n14-autre-profil')
-    await tab1.reload()
-    await sleep(2500)
-    const where = new URL(tab1.url()).pathname
-    const who = await tab1.evaluate(() => JSON.parse(localStorage.getItem('profile') ?? 'null')?.player?.id ?? null)
-    observe('D4', `après rechargement, l'onglet de A est sur ${where.replace(/\d+/g, '{id}')} sous le profil ${who === A.id ? 'A' : who === idB ? 'B' : String(who)}`)
+    // « Reprendre en tant que A » : connexion préremplie, l'autre profil quitte le navigateur
+    await tab1.locator('.modal.show').getByRole('button', { name: /Reprendre en tant que/ }).click()
+    const toLogin = await tab1.waitForURL(/\/connexion/, { timeout: 8000 }).then(() => true, () => false)
+    const prefilled = toLogin ? await tab1.getByPlaceholder('Ton pseudo').inputValue().catch(() => '') : ''
+    const left = await tab1.evaluate(() => localStorage.getItem('profile'))
+    ok(toLogin && prefilled === A.pseudo && left === null, 'D4', '« Reprendre » : page de connexion préremplie avec le pseudo du joueur, l\'autre profil est déconnecté du navigateur',
+        { connexion: toLogin, pseudo: prefilled === A.pseudo, profil_restant: left !== null })
     await tab2.close()
 
     // E3 : partie arrêtée au premier round, tous à égalité : écran de fin

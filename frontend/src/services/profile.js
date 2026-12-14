@@ -1,4 +1,4 @@
-import { reactive, computed } from 'vue'
+import { reactive, computed, ref } from 'vue'
 import { charactersAccess } from './charactersAccess'
 import { api } from './api'
 
@@ -19,6 +19,24 @@ function read() {
 }
 
 const state = reactive(read() ?? { token: null, player: null })
+
+/**
+ * Changement de joueur fait dans un AUTRE onglet de ce navigateur (déconnexion,
+ * connexion sous un autre pseudo) : { from, at }, `from` étant le joueur que cet
+ * onglet avait. Le jeton est partagé (api.js le relit à chaque requête) : cet
+ * onglet ne peut plus agir pour `from`. Les pages en salon ou en partie le
+ * disent et ferment leur connexion temps réel (audit QA-20).
+ */
+export const profileSwitch = ref(null)
+
+window.addEventListener('storage', (e) => {
+    if (e.key !== PROFILE_KEY && e.key !== null) return // null : localStorage.clear()
+    const before = state.player
+    const next = read()
+    state.token = next?.token ?? null
+    state.player = next?.player ?? null
+    if (before && before.id !== next?.player?.id) profileSwitch.value = { from: before, at: Date.now() }
+})
 
 function persist() {
     if (state.token) localStorage.setItem(PROFILE_KEY, JSON.stringify({ token: state.token, player: state.player }))

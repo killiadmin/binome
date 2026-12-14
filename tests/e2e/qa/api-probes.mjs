@@ -244,7 +244,7 @@ export async function postEnd(ctx) {
                 params: routes(s, r.id), body: { player_id: H.id, target_player_id: P.id, character_name: s.oracle.get(P.id).character }, expect: 200,
             })
             Z.disconnect()
-            await sleep(500)
+            await sleep(31_000) // 30 s d'absence exigées par le serveur (O7)
             let m = marks([H, P])
             const ex = await api.post('/games/:game/players/:player/exclude', { params: { game: s.gameId, player: Z.id }, body: { player_id: H.id } })
             const end1 = await everyone([H], s.gameCh, 'game.ended', { since: m }).catch(() => null)
@@ -383,7 +383,7 @@ export async function gameplay(ctx) {
         const accused = s.bots.find((b) => b.id === nextId && b.id !== s.host.id) ?? s.bots.find((b) => b.id !== cur.id && b.id !== s.host.id)
         const acc = await api.post('/games/:game/rounds/:round/accusation', { params: routes(s, r.id), body: { player_id: cur.id, target_player_id: accused.id, character_name: 'Personne inconnue' }, expect: 200 })
         accused.disconnect()
-        await sleep(500)
+        await sleep(31_000) // le passage n'est permis qu'après 30 s d'absence (O7)
         m = marks([s.host])
         // Le front de l'hôte envoie le blocage qu'il affiche (RoundPage.skipBlockedTurn)
         const seen = { expected_reason: 'accusation', expected_player_id: accused.id, expected_action_id: acc.data.action.id }
@@ -767,7 +767,11 @@ export async function gaps(ctx) {
     const d5 = async () => {
         const s = await readyGame(ctx, 5, 'd5')
         const cur = current(s)
-        const X = s.bots.find((b) => b.id !== cur.id && b.id !== s.host.id && b.id !== nextAfter(s, cur.id))
+        // X n'est pas le binôme du prochain questionneur : l'exclure éliminerait aussi ce
+        // dernier, et son tour avancerait au lieu qu'il rejoue (play::exclude, règle normale)
+        const truth = await oracle(ctx, s.gameId)
+        const next = nextAfter(s, cur.id)
+        const X = s.bots.find((b) => b.id !== cur.id && b.id !== s.host.id && b.id !== next && truth.get(next)?.partnerId !== b.id)
         X.disconnect()
         const leftAt = Date.now()
         await sleep(600)
@@ -790,15 +794,18 @@ export async function gaps(ctx) {
         const q2 = await api.post('/games/:game/rounds/:round/question', { params: routes(s, r2.id), body: { player_id: cur2.id, target_player_id: X.id, question: 'Porte-t-il des lunettes ?' } })
         const skip2 = await api.post('/games/:game/skip-turn', { params: { game: s.gameId }, body: { player_id: s.host.id, expected_reason: 'answer', expected_player_id: X.id, expected_action_id: q2.data?.action?.id } })
         const decider = s.host
-        m = marks([decider])
         const awaySeconds = ((Date.now() - leftAt) / 1000).toFixed(1)
+        const early = await exclude(s, X, decider)
+        ctx.check(early.status === 409 && /vient de se déconnecter/.test(early.data?.message ?? ''),
+            `O7 exclure un joueur hors ligne depuis ${awaySeconds} s : refusé par le serveur, qui exige 30 s d'absence`, { status: early.status, message: early.data?.message })
+        await sleep(Math.max(0, 31_000 - (Date.now() - leftAt)))
+        m = marks([decider])
         const ex = await exclude(s, X, decider)
         const [ev] = await everyone([decider], s.gameCh, 'player.excluded', { since: m }).catch(() => [null])
         const after = await state(ctx, s.gameId)
         ctx.check(q2.status === 200 && skip2.status === 409 && ex.status === 200 && ev?.data?.cancelled_action_id === q2.data?.action?.id && after.current_round.current_player_id === cur2.id,
-            'D5 question posée à l\'absent : passer refusé (réponse obligatoire) ; l\'exclure annule la question et le questionneur rejoue',
+            'D5 question posée à l\'absent : passer refusé (réponse obligatoire) ; après 30 s, l\'exclure annule la question et le questionneur rejoue',
             { question: q2.status, passer: [skip2.status, skip2.data?.message], exclure: [ex.status, ex.data?.message], annulee: ev?.data?.cancelled_action_id, rejoue: after.current_round.current_player_id === cur2.id })
-        ctx.observe('D5', `exclusion d'un joueur hors ligne depuis ${awaySeconds} s → ${ex.status} (le serveur ne vérifie que la présence ; les 30 s d'attente sont celles du front)`)
         await adminEnd(ctx, s.gameId)
         closeAll(s)
     }
@@ -917,10 +924,17 @@ export async function catalog(ctx) {
         const v1 = await vote(s.gameId, asker2, second.get(asker2.id), false)
         const v2 = await vote(s.gameId, voter3, second.get(voter3.id), true)
         const v3 = await vote(s.gameId, last, second.get(last.id), true)
-        const settled = await everyone([s.host], s.gameCh, v3.status === 200 ? 'characters.redrawn' : 'never', { since: m, timeout: 1500 }).then(() => true, () => false)
-        ctx.check(v1.status === 200 && v2.status === 200 && v3.status === 200,
-            'B3 catalogue devenu trop petit pendant le vote : le dernier vote est accepté et le vote se conclut',
-            { demande: v1.status, vote2: v2.status, dernier_vote: [v3.status, v3.data?.message], conclu: settled })
+        const begun = await everyone([s.host], s.gameCh, 'round.started', { since: m, timeout: 3000 }).then(() => true, () => false)
+        // Le serveur publie round.started puis le character.vote.cast final (3 votes) : on attend ce dernier
+        const [cast] = await everyone([s.host], s.gameCh, 'character.vote.cast', {
+            since: m, timeout: 3000,
+            pred: (d) => (d.accepted_player_ids?.length ?? 0) + (d.change_player_ids?.length ?? 0) === s.bots.length,
+        }).catch(() => [null])
+        const same = []
+        for (const b of s.bots) same.push((await charOf(b)) === second.get(b.id))
+        ctx.check(v1.status === 200 && v2.status === 200 && v3.status === 200 && begun && cast?.data?.characters_kept === true && same.every(Boolean),
+            'B3/QA-18 catalogue devenu trop petit pendant le vote : le dernier vote est accepté, le vote se conclut et chacun garde son personnage',
+            { demande: v1.status, vote2: v2.status, dernier_vote: [v3.status, v3.data?.message], round: begun, characters_kept: cast?.data?.characters_kept, gardes: same })
         if (v3.status !== 200) {
             const retry = await vote(s.gameId, last, second.get(last.id), true)
             const again = await vote(s.gameId, asker2, second.get(asker2.id), true)

@@ -59,7 +59,8 @@ mémoire, plus d'appel HTTP à Reverb. Le hub note aussi l'instant du dernier `l
 joueur sur chaque canal de présence (`Hub::offline_for`, depuis le démarrage du serveur s'il n'y a
 jamais été) : c'est cette durée, mesurée par le serveur, qui ouvre la délégation quand l'hôte est
 absent depuis 30 s, le retrait d'un membre absent du salon et l'exclusion d'un votant absent
-(lot 5 de l'audit QA). Elle est perdue au redémarrage : tout absent compte alors depuis le
+(lot 5 de l'audit QA), ainsi que le tour passé ou l'exclusion d'un joueur absent depuis 30 s
+(lot 8, `common::AFK_GRACE_SECONDS`). Elle est perdue au redémarrage : tout absent compte alors depuis le
 redémarrage.
 
 ## Robustesse

@@ -13,10 +13,11 @@ import JoinQrCode from '../../components/room/JoinQrCode.vue'
 import PlayerAvatar from '../../components/player/PlayerAvatar.vue'
 import AvatarEditor from '../../components/player/AvatarEditor.vue'
 import PasswordPromptModal from '../../components/player/PasswordPromptModal.vue'
+import ProfileSwitchModal from '../../components/player/ProfileSwitchModal.vue'
 import UniverseSheet from '../../components/universe/UniverseSheet.vue'
 import UniverseGallery from '../../components/universe/UniverseGallery.vue'
 import {profileService} from '../../services/profileService'
-import {isLoggedIn, profilePlayer, setProfile, updateProfilePlayer} from '../../services/profile'
+import {isLoggedIn, profilePlayer, profileSwitch, setProfile, updateProfilePlayer} from '../../services/profile'
 import {resumeFromProfile} from '../../services/gameSession'
 
 const route = useRoute()
@@ -245,6 +246,18 @@ function clearSession() {
 // Page quittée : un chargement encore en attente (restoreSession) ne doit plus
 // s'abonner au salon, sinon l'abonnement survit à la page.
 let disposed = false
+
+// Autre profil ouvert dans un autre onglet de ce navigateur (audit QA-20) : la
+// page ne peut plus agir pour ce membre. On ferme sa connexion temps réel (il
+// passe hors ligne dans le salon) et on l'explique.
+const switchedAway = ref(false)
+const switchedPlayer = ref(null)
+watch(profileSwitch, (sw) => {
+  if (!sw || disposed || !roomId.value || sw.from.id !== playerId.value) return
+  resetEcho()
+  switchedPlayer.value = sw.from
+  switchedAway.value = true
+})
 
 // Partie lancée : session mémorisée (reprise après rechargement), puis la partie.
 function enterGame(id) {
@@ -1308,6 +1321,8 @@ const getGameStatusClass = (s) => s === 'in_progress' ? 'text-danger' : 'text-su
           </template>
         </div>
       </BModal>
+
+      <ProfileSwitchModal v-model="switchedAway" :player="switchedPlayer" />
     </BContainer>
   </div>
 </template>

@@ -38,7 +38,7 @@ qu'après l'avoir reçu. L'event `binome.discovered`, écouté par le front, n'e
 | `room.kicked` | `player.{id}` de l'exclu | Exclusion du salon (page de partie d'un spectateur) | ✓ |
 | `game.started` | `room.{id}` + `game.{id}` | Lancement | ✓ |
 | `player.avatar.updated` | `room.{id}` de chaque salon du joueur + `game.{id}` en cours | Photo modifiée / retirée | ✓ |
-| `character.vote.cast` | `game.{id}` | Un vote de personnage ; aussi au dernier vote unanime | ✓ |
+| `character.vote.cast` | `game.{id}` | Un vote de personnage ; aussi au dernier vote quand le round 1 démarre (`characters_kept` : retirage demandé mais impossible, chacun garde son personnage) | ✓ |
 | `characters.redrawn` | `game.{id}` | Tous ont voté, ≥ 1 changement : nouveau tirage | ✓ |
 | `round.started` | `game.{id}` | Nouveau round (`is_new_round: true`) ou joueur suivant (`false`) | ✓ |
 | `action.played` | `game.{id}` | Question ou accusation jouée | ✓ |
@@ -186,6 +186,7 @@ $.accepted_player_ids                            array
 $.accepted_player_ids[]                          int
 $.change_player_ids                              array
 $.change_player_ids[]                            int
+$.characters_kept                                bool
 $.draw_number                                    int
 $.game_id                                        int
 ```

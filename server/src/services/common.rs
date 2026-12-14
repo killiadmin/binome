@@ -50,6 +50,12 @@ pub fn brief(p: &Player) -> Value {
 /// un joueur déconnecté.
 pub const HOST_GRACE_SECONDS: u64 = 30;
 
+/// Absence d'un joueur (canal de la partie) avant qu'on puisse passer son tour ou
+/// l'exclure : un rechargement de page ou une micro-coupure ne suffit pas. Mesurée
+/// par le serveur (audit QA, observation O7), comme la délégation ; le front
+/// n'affiche les boutons qu'au bout du même délai.
+pub const AFK_GRACE_SECONDS: u64 = 30;
+
 /// Qui décide à la place de l'hôte : quand l'hôte est absent de `channel` depuis
 /// au moins [`HOST_GRACE_SECONDS`] (ou qu'il n'y en a plus), le premier des
 /// `candidates` connecté à `channel`. `None` tant que l'hôte est là ou vient de

@@ -43,7 +43,8 @@ src/
 │   │   └── ReactionEditor.vue     # Création d'un emoji : selfie / image → recadrage 128 px → nom (joueur ou admin)
 │   ├── player/
 │   │   ├── PlayerAvatar.vue       # Contenu d'un badge joueur : photo, sinon initiales
-│   │   └── AvatarEditor.vue       # Prise de vue / import → recadrage → envoi de sa photo
+│   │   ├── AvatarEditor.vue       # Prise de vue / import → recadrage → envoi de sa photo
+│   │   └── ProfileSwitchModal.vue # « Autre profil ouvert » : un autre onglet a changé de profil
 │   ├── room/
 │   │   └── JoinQrCode.vue         # QR code du salon → /rooms?code=XXXXXX sur l'IP LAN
 │   ├── chat/
@@ -86,6 +87,7 @@ src/
 │   ├── chatService.js          # Appels API chat commun (historique / envoi)
 │   ├── gameService.js          # Appels API partie
 │   ├── historyService.js       # Historique public + classement (aucune auth)
+│   ├── ranking.js              # Rangs partagés par les ex æquo (🥇🥇🥉), « 1 pt » / « 2 pts »
 │   └── roomService.js          # Appels API salon
 │
 ├── sockets/
@@ -380,6 +382,12 @@ joueur restait « en ligne » pour le serveur).
   Exporte `isLoggedIn`, `isAdminProfile`, `profilePlayer`, `setProfile()`, `updateProfilePlayer()`,
   `logout()` (qui reverrouille aussi l'accès admin). `api.js` envoie le jeton dans l'en-tête
   `X-Profile-Token` sur toutes les requêtes.
+- **Autre onglet, autre profil** (audit QA-20) : la clé `profile` est commune aux onglets du
+  navigateur ; `profile.js` suit l'événement `storage` et publie `profileSwitch`
+  (`{ from, at }`) quand le profil change ou disparaît ailleurs. `RoomPage` et `RoundPage` (hors
+  partie terminée) qui jouaient sous `from` coupent alors leur WebSocket (`resetEcho()`, le joueur
+  passe hors ligne pour les autres) et ouvrent `ProfileSwitchModal` (non refermable) :
+  « Reprendre en tant que X » (`logout()` puis `/connexion?pseudo=X`) ou « Retour à l'accueil ».
 - `services/profileService.js` — `POST /profile/login`, `GET|PATCH /profile`,
   `PUT|DELETE /profile/password`, `POST /profile/password-prompt`.
 - `services/gameSession.js` — lecture / reprise de la session de jeu (`resumeFromProfile`).
@@ -564,7 +572,10 @@ Page de jeu principale. Gère :
   actifs après `AFK_GRACE_SECONDS` (30 s) : « Passer son tour » (absent quand le joueur doit
   répondre à une question — une réponse est obligatoire) et « Exclure » (modale de confirmation).
   Les autres voient « en attente de son retour ou de la décision de l'hôte » (`decisionHint`).
-  Le serveur revérifie la présence dans sa propre table de présence (`Hub::offline_for`).
+  Le serveur revérifie la présence et les 30 s dans sa propre table de présence
+  (`Hub::offline_for`, `common::AFK_GRACE_SECONDS`) : trop tôt → `409` « X vient de se
+  déconnecter : attends encore n s ». Le `offlineSince` du front (reçu du `leaving`, + 3 s de
+  grâce) n'est jamais en avance sur la mesure du serveur, sauf juste après un redémarrage.
 - **Hôte absent** (audit QA-04) : hors ligne depuis `HOST_GRACE_SECONDS` (30 s,
   `offlineSeconds`), le premier joueur connecté et non exclu de `players[]` (ordre de passage)
   devient `delegateId` et décide à sa place. Il rend la main dès que l'hôte revient.
@@ -576,6 +587,9 @@ Page de jeu principale. Gère :
   dénominateur aux compteurs du vote ; `voteAbsentees` liste les votants hors ligne, avec
   « Exclure » au bout de 30 s (`voteWaitLeft`). Le vote se conclut sans l'exclu ; un exclu (ou
   son binôme) ne vote plus et voit un message dédié.
+- **Vote conclu sans retirage** (audit QA-18) : `character.vote.cast` avec `characters_kept: true`
+  → avis « Plus assez de personnages disponibles pour un nouveau tirage : chacun garde le sien. »
+  (le catalogue a rétréci pendant le vote, le round 1 démarre avec les personnages tirés).
   « Passer » envoie le blocage affiché (`blocker` : `reason`, `playerId`, `actionId` →
   `expected_*`) : si la partie attend autre chose entre-temps (l'accusé vient de confirmer), le
   serveur refuse (`409`) et la page se resynchronise, au lieu de sauter le tour suivant (QA-05).
@@ -620,6 +634,9 @@ Page de jeu principale. Gère :
   / `avatar_url`, avec repli sur le payload `GameEnded` si le récap n'a pas pu être chargé.
 - Le récap liste aussi les exclusions (`recap.exclusions`) et le tableau des scores affiche
   « 🚪 Exclu » (score 0).
+- **Rangs** (audit QA-19) : le tableau des scores (`scoreRanks`) et le texte « Partager » de
+  `GameRecap` passent par `services/ranking.js` (`sharedRanks`, `rankLabel`) : les ex æquo
+  partagent leur rang (1, 1, 3), comme au classement ; `pointsLabel` écrit « 1 pt », « 2 pts ».
 
 #### Orphelin (nombre de joueurs impair)
 

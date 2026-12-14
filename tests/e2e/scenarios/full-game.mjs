@@ -7,6 +7,10 @@
 //           Sans `rich`, la partie va droit au but (utile pour la charge).
 
 import { Bot, everyone, gameState, marks, oracle, sleep } from '../lib/bots.mjs'
+
+// Absence exigée par le serveur avant de passer le tour d'un joueur ou de
+// l'exclure (play::assert_offline, audit O7), plus une marge.
+const AFK_GRACE_MS = 31_000
 import { jpegDataUri } from '../lib/http.mjs'
 import { connect } from '../lib/realtime.mjs'
 
@@ -575,6 +579,9 @@ export async function fullGame(ctx, { size = 8, rich = true, redraw = rich } = {
                 const gone = freshPresence(host, 'presence:leaving', away.id)
                 away.disconnect()
                 await gone
+                // 30 s d'absence mesurées par le serveur avant de passer son tour (audit O7)
+                await ctx.refused(409, 'POST', '/games/:game/skip-turn', { params: { game: gameId }, body: { player_id: host.id } }, 'passer le tour d\'un joueur parti depuis moins de 30 s')
+                await sleep(AFK_GRACE_MS)
                 const mk = marks(watchers())
                 const res = await api.post('/games/:game/skip-turn', { params: { game: gameId }, body: { player_id: host.id }, expect: 200 })
                 ctx.check(res.data.reason === 'turn', 'skip-turn : reason = turn')
@@ -611,6 +618,7 @@ export async function fullGame(ctx, { size = 8, rich = true, redraw = rich } = {
                 const gone = freshPresence(host, 'presence:leaving', target.id)
                 target.disconnect()
                 await gone
+                await sleep(AFK_GRACE_MS)
                 const mk = marks(watchers())
                 const res = await api.post('/games/:game/skip-turn', { params: { game: gameId }, body: { player_id: host.id }, expect: 200 })
                 ctx.check(res.data.reason === 'accusation', 'skip-turn : reason = accusation')
@@ -632,6 +640,8 @@ export async function fullGame(ctx, { size = 8, rich = true, redraw = rich } = {
                 await gone
                 const someone = t.alive.find((b) => b !== host && b !== victim)
                 await ctx.refused(409, 'POST', '/games/:game/players/:player/exclude', { params: { game: gameId, player: victim.id }, body: { player_id: someone.id } }, 'exclure sans être l\'hôte')
+                await ctx.refused(409, 'POST', '/games/:game/players/:player/exclude', { params: { game: gameId, player: victim.id }, body: { player_id: host.id } }, 'exclure un joueur parti depuis moins de 30 s')
+                await sleep(AFK_GRACE_MS)
                 // S'exclure soi-même est permis depuis l'audit QA (« Abandonner », QA-08) :
                 // vérifié par tests/e2e/qa/api-probes.mjs (blockers), pas ici où l'hôte doit rester en jeu.
                 const mk = marks(watchers())

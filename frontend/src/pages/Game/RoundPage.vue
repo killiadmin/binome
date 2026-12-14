@@ -11,8 +11,11 @@ import WinnerShowcase from '../../components/game/WinnerShowcase.vue'
 import PlayerAvatar from '../../components/player/PlayerAvatar.vue'
 import RoundTransition from '../../components/game/RoundTransition.vue'
 import PixelVeil from '../../components/game/PixelVeil.vue'
+import ProfileSwitchModal from '../../components/player/ProfileSwitchModal.vue'
+import {profileSwitch} from '../../services/profile'
 import {useDecipherText} from '../../composables/useDecipherText'
 import {matchForbiddenWords} from '../../services/forbiddenWords'
+import {pointsLabel, rankLabel, sharedRanks} from '../../services/ranking'
 import {
   BModal, BFormInput,
   BAlert, BSpinner
@@ -108,6 +111,8 @@ const showAccusationConfirmModal = ref(false)
 const submittingConfirm    = ref(false)
 
 const gameStats       = ref([])
+// Ex æquo au même rang, comme le classement (audit QA-19)
+const scoreRanks      = computed(() => sharedRanks(gameStats.value))
 const showScoreBoard  = ref(false)
 const recap           = ref(null)
 
@@ -213,6 +218,19 @@ let resyncAgain = false
 // Page quittée : un onMounted encore en attente (chargement lent) ne doit plus
 // s'abonner, sinon l'abonnement survit à la page (joueur vu « en ligne »).
 let disposed = false
+
+// Autre profil ouvert dans un autre onglet de ce navigateur (audit QA-20) : la
+// page ne peut plus jouer pour ce joueur. On ferme sa connexion temps réel (il
+// passe hors ligne : la partie se met en pause, l'hôte décide) et on l'explique.
+const switchedAway = ref(false)
+const switchedPlayer = ref(null)
+watch(profileSwitch, (sw) => {
+  if (!sw || disposed || gameEnded.value || sw.from.id !== myPlayerId.value) return
+  stopConnectionWatch?.()
+  resetEcho()
+  switchedPlayer.value = sw.from
+  switchedAway.value = true
+})
 
 // ─── COMPUTED ─────────────────────────────────────────────────────────────────
 
@@ -996,6 +1014,10 @@ function handleCharacterVoteCast(data) {
   }
   acceptedPlayerIds.value = new Set(data.accepted_player_ids)
   changePlayerIds.value = new Set(data.change_player_ids ?? [])
+  // Vote conclu sans nouveau tirage : plus assez de personnages jouables (QA-18)
+  if (data.characters_kept) {
+    showNotice("Plus assez de personnages disponibles pour un nouveau tirage : chacun garde le sien.")
+  }
 }
 
 async function handleCharactersRedrawn(data) {
@@ -2448,7 +2470,7 @@ function backToHome() {
               >
                 <!-- Rang -->
                 <span class="scoreboard-rank">
-            {{ i === 0 ? '🥇' : i === 1 ? '🥈' : i === 2 ? '🥉' : `#${i+1}` }}
+            {{ rankLabel(scoreRanks[i]) }}
           </span>
 
                 <!-- Infos joueur -->
@@ -2476,7 +2498,7 @@ function backToHome() {
                 </div>
 
                 <!-- Score total -->
-                <span class="scoreboard-score">{{ stat.score }} pts</span>
+                <span class="scoreboard-score">{{ pointsLabel(stat.score) }}</span>
               </div>
             </div>
 
@@ -2797,6 +2819,8 @@ function backToHome() {
       <QuickReactions :reactions="reactions" :player-id="myPlayerId" @send="sendReaction" />
 
     </template>
+
+    <ProfileSwitchModal v-model="switchedAway" :player="switchedPlayer" />
   </div>
 </template>
 

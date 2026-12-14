@@ -88,6 +88,10 @@ remains. Details in `docs/regles-du-jeu.md`.
   voluntary leave (front « Abandonner »). A connected player whose awaited action (turn, answer,
   confirmation) has been pending ≥ 3 min (`play::INACTIVE_SECONDS`) can be excluded. A second
   `POST /rooms` by the same player within 5 s, while alone in a game-less room, returns that room.
+  Lot 8: skip-turn / exclude of an offline player need ≥ 30 s of server-measured absence
+  (`common::AFK_GRACE_SECONDS`, `play::assert_offline`, 409 before); a vote whose redraw is
+  impossible (catalogue shrank, `game::redraw` → `None`) concludes with everyone keeping their
+  character (`character.vote.cast.characters_kept`, change not counted).
 - Real-time: in-memory hub (`server/src/realtime/`), channels `room.{id}` / `game.{id}`
   (presence, deduplicated per player), `player.{id}` (private), `lobby` (public). Authorization
   at subscribe time (room member / game player or spectator / own `player.{id}`), so losing it
@@ -98,7 +102,9 @@ remains. Details in `docs/regles-du-jeu.md`.
   already connected », « player offline ») read the hub, no HTTP call.
 - Front WebSocket access goes entirely through `frontend/src/sockets/useReverb.js` (name and API
   kept from the Echo era). Instantiate it inside a function, and call `resetEcho()` after
-  restoring a session or changing player.
+  restoring a session or changing player. Tabs share the `profile` localStorage key: when another
+  tab switches profile, `profile.js` publishes `profileSwitch` and `RoomPage` / `RoundPage` close
+  their socket and show `ProfileSwitchModal` (QA-20).
 - Pseudos are case/accent-insensitive via the SQLite collation `BINOME_CI` registered by the
   binary — the stock `sqlite3` CLI cannot check or query those columns; use `binome check`.
 - Personal images are served only through signed URLs (`common::image_sig`, checklist 7 D):
