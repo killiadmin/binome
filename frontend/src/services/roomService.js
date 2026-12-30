@@ -35,8 +35,8 @@ export const roomService = {
      * État du salon (liste joueurs + statut ready)
      * GET /api/rooms/{room}
      */
-    get(roomId) {
-        return api.get(`/rooms/${roomId}`)
+    get(roomId, config) {
+        return api.get(`/rooms/${roomId}`, config)
     },
 
     /**

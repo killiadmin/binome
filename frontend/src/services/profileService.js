@@ -13,8 +13,8 @@ export const profileService = {
     },
 
     /** GET /api/profile → { player, current, totals, games } */
-    show() {
-        return api.get('/profile')
+    show(config) {
+        return api.get('/profile', config)
     },
 
     /** PATCH /api/profile — body: { pseudo } → { token, player } */

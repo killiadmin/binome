@@ -18,8 +18,8 @@ export const gameService = {
      * État courant de la partie (binomes, round actuel)
      * Ne retourne pas les personnages des joueurs
      */
-    async show(gameId) {
-        const res = await api.get(`/games/${gameId}`)
+    async show(gameId, config) {
+        const res = await api.get(`/games/${gameId}`, config)
         return res.data
     },
 

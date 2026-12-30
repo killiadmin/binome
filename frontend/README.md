@@ -341,6 +341,18 @@ Au `onMounted` de `RoomPage`, si une session existe :
 
 Si la room n'existe plus → `clearSession()`.
 
+**Serveur injoignable à la reprise** : au retour d'une autre application, le réseau du téléphone
+revient souvent après l'ouverture de la page. Sans réponse exploitable (réseau coupé, 5 s sans
+réponse, 5xx, 429) la session est **gardée** (`restorePending`) ; `tryRestore()` relance 3 fois à
+1,5 s d'intervalle, puis au retour au premier plan ou du réseau (`handleWakeUp`). Seule une vraie
+réponse (404, partie terminée, plus membre) efface la session.
+
+**Déjà en partie** : « Créer » et « Rejoindre » refont cette vérification avant d'agir
+(`resumedInstead()`), comme si la page était rechargée. Partie en cours → fenêtre « Partie en
+cours » ; salon en attente → retour au salon ; serveur injoignable → message, et aucun salon créé
+(un second salon masquerait la partie dans `current`). Une partie abandonnée n'est plus proposée
+(`hasLeftGame`), sinon le joueur ne pourrait plus en rejoindre une autre.
+
 **Rattrapage** (audit QA-01, QA-12) : les events manqués pendant une coupure ne sont pas rejoués.
 À chaque abonnement confirmé au salon (`onHere` : premier abonnement et réabonnement après
 reconnexion), `refreshRoom()` relit `GET /api/rooms/{roomId}` : partie lancée entre-temps →
@@ -716,9 +728,12 @@ L'orphelin marque comme un binôme intact (bonus de +5) s'il finit dernier en je
 
 ```
 1. ARRIVÉE SUR RoomPage
-   onMounted → restoreSession()
-     ├── session trouvée → get(roomId) → initLobby()   [reconnexion]
-     └── pas de session  → affiche les boutons Créer/Rejoindre
+   onMounted → tryRestore() → restoreSession()
+     ├── session trouvée     → get(roomId) → initLobby()   [reconnexion]
+     ├── partie en cours     → fenêtre « Partie en cours »
+     ├── serveur injoignable → boutons Créer/Rejoindre, nouvelles tentatives
+     └── pas de session      → affiche les boutons Créer/Rejoindre
+   Clic sur Créer/Rejoindre → même vérification avant d'agir
 
 2. CRÉER UN SALON
    handleCreateGame()

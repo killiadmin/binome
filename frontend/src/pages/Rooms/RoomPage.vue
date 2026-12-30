@@ -302,20 +302,81 @@ async function refreshRoom(id) {
   isLocked.value = !!room.is_locked
 }
 
+// Reprise à refaire : le serveur était injoignable. Au retour d'une autre
+// application, le réseau du téléphone revient souvent après l'ouverture de la page.
+let restorePending = false
+let restoring = null // vérification en cours, partagée par ses appelants
+let retryTimer = null
+let retriesLeft = 0
+const RESTORE_RETRIES = 3
+const RESTORE_RETRY_MS = 1500
+const RESTORE_TIMEOUT_MS = 5000
+
+// Une requête figée par la mise en veille peut ne jamais répondre. Minuteur JS
+// plutôt que l'option `timeout` d'axios : WebKit (iPhone) ne la déclenche pas toujours.
+function withTimeout() {
+  const controller = new AbortController()
+  setTimeout(() => controller.abort(), RESTORE_TIMEOUT_MS)
+  return {signal: controller.signal}
+}
+
+// Parties quittées depuis cette page (« Abandonner ») : plus proposées
+const leftGames = new Set()
+
+function hasLeftGame({current, games}) {
+  const id = current?.game_id
+  return !!id && (leftGames.has(id) || !!games?.some(g => g.game_id === id && g.is_excluded))
+}
+
+// Aucune réponse exploitable : on ne sait rien du salon ni de la partie
+function isUnreachable(e) {
+  const status = e.response?.status
+  return !!e.isAxiosError && (!status || status >= 500 || status === 429)
+}
+
+/**
+ * Cherche un salon ou une partie à reprendre, et relance quelques fois si le
+ * serveur est injoignable. Renvoie true si la page a repris la main (salon,
+ * fenêtre « Partie en cours », connexion), false s'il n'y a rien à reprendre.
+ */
+function tryRestore() {
+  clearTimeout(retryTimer)
+  restoring ??= restoreSession().finally(() => {
+    restoring = null
+    if (restorePending && !disposed && retriesLeft > 0) {
+      retriesLeft--
+      retryTimer = setTimeout(tryRestore, RESTORE_RETRY_MS)
+    }
+  })
+  return restoring
+}
+
+// Page de nouveau visible ou réseau revenu : on reprend une vérification restée en suspens
+function handleWakeUp() {
+  if (!restorePending || document.visibilityState === 'hidden') return
+  retriesLeft = RESTORE_RETRIES
+  tryRestore()
+}
+
 async function restoreSession() {
-  let raw = localStorage.getItem('session')
-  if (!raw && isLoggedIn.value) {
-    // Autre navigateur : on retrouve le salon / la partie du profil connecté
-    try {
-      const {data} = await profileService.show()
-      if (disposed) return
-      updateProfilePlayer(data.player)
-      if (resumeFromProfile(data.player.id, data.current)) raw = localStorage.getItem('session')
-    } catch { /* profil indisponible : hall normal */ }
-  }
-  if (!raw) return
+  restorePending = false
+  // Page quittée, ou joueur entré entre-temps dans un salon : rien à reprendre
+  const settled = () => disposed || entering.value || !!roomId.value
+  if (settled() || showRejoinModal.value) return true
 
   try {
+    let raw = localStorage.getItem('session')
+    if (!raw && isLoggedIn.value) {
+      // Session locale perdue ou autre navigateur : on retrouve le salon / la
+      // partie du profil connecté
+      const {data} = await profileService.show(withTimeout())
+      if (settled()) return true
+      updateProfilePlayer(data.player)
+      if (hasLeftGame(data)) return false
+      if (resumeFromProfile(data.player.id, data.current)) raw = localStorage.getItem('session')
+    }
+    if (!raw) return false
+
     const session = JSON.parse(raw)
 
     // Session de jeu sans le jeton de CE joueur (session antérieure aux jetons,
@@ -324,37 +385,42 @@ async function restoreSession() {
     if (!isLoggedIn.value || profilePlayer.value?.id !== session.playerId) {
       clearSession()
       router.replace({name: 'Login', query: {expired: '1'}})
-      return
+      return true
     }
 
     if (session.gameId) {
       // La session n'est nettoyée que via le bouton du tableau des scores : si
       // le joueur a quitté autrement (navbar, retour, onglet fermé), le gameId
       // d'une partie terminée traîne encore. On vérifie avant de proposer.
-      const game = await gameService.show(session.gameId)
-      if (disposed) return
+      const game = await gameService.show(session.gameId, withTimeout())
+      if (settled()) return true
       if (game.status === 'finished') {
         clearSession()
-        return
+        return false
       }
 
       pendingGameId.value = session.gameId
       playerId.value  = session.playerId
       pendingGameCode.value = session.gameCode
+      error.value = null
+      showCreateModal.value = false
+      showJoinModal.value = false
       showRejoinModal.value = true
-      return
+      return true
     }
 
-    const res = await roomService.get(session.roomId)
-    if (disposed) return
+    const res = await roomService.get(session.roomId, withTimeout())
+    if (settled()) return true
 
     // Exclu (ou retiré) pendant l'absence : la session ne vaut plus rien
     if (!res.data.room.players.some(p => p.id === session.playerId)) {
       clearSession()
       error.value = 'Tu ne fais plus partie de ce salon.'
-      return
+      return false
     }
 
+    showCreateModal.value = false
+    showJoinModal.value = false
     roomId.value   = session.roomId
     gameCode.value = session.gameCode
     playerId.value = session.playerId
@@ -372,14 +438,23 @@ async function restoreSession() {
     // Partie lancée pendant l'absence (réseau coupé au lancement) : on y va
     if (res.data.room.current_game_id) {
       enterGame(res.data.room.current_game_id)
-      return
+      return true
     }
 
     resetEcho()
     initLobby(session.roomId)
+    return true
 
-  } catch {
+  } catch (e) {
+    if (settled()) return true
+    // Serveur injoignable : la session est gardée, la partie continue peut-être
+    if (isUnreachable(e)) {
+      restorePending = true
+      return false
+    }
+    // Salon ou partie supprimés, session illisible
     clearSession()
+    return e.response?.status === 401 // api.js renvoie alors vers la connexion
   }
 }
 
@@ -401,17 +476,43 @@ function prefillJoinFromLink() {
   else showJoinModal.value = true
 }
 
+// Avant de créer ou de rejoindre : le joueur a-t-il déjà une partie (ou un salon)
+// en cours ? Même vérification qu'au chargement de la page, sans la recharger.
+// Sans réponse du serveur on s'arrête là : un second salon ferait perdre la partie.
+const checking = ref(false)
+
+async function resumedInstead() {
+  checking.value = true
+  try {
+    const alreadyRunning = !!restoring
+    let resumed = await tryRestore()
+    // Vérification lancée avant l'appui (figée par la veille ?) : on en refait une
+    if (alreadyRunning && restorePending) resumed = await tryRestore()
+    if (restorePending) {
+      error.value = 'Serveur injoignable. Vérifie ta connexion, puis réessaie.'
+      return true
+    }
+    return resumed
+  } finally {
+    checking.value = false
+  }
+}
+
 // Connecté, le pseudo est le seul champ : pas de modale, création immédiate.
-function openCreate() {
+async function openCreate() {
+  if (checking.value) return
   error.value = null
   protectedPseudo.value = null
+  if (await resumedInstead()) return
   if (isLoggedIn.value) handleCreateGame()
   else showCreateModal.value = true
 }
 
-function openJoin() {
+async function openJoin() {
+  if (checking.value) return
   error.value = null
   protectedPseudo.value = null
+  if (await resumedInstead()) return
   showJoinModal.value = true
 }
 
@@ -437,6 +538,7 @@ async function handleAbandonGame() {
   }
   abandoning.value = false
   confirmingAbandon.value = false
+  leftGames.add(pendingGameId.value)
   clearSession()
   showRejoinModal.value = false
   pendingGameId.value   = null
@@ -801,7 +903,10 @@ onMounted(async () => {
     router.replace({query: {}})
   }
   loadCosmosOptions()
-  await restoreSession()
+  document.addEventListener('visibilitychange', handleWakeUp)
+  window.addEventListener('online', handleWakeUp)
+  retriesLeft = RESTORE_RETRIES
+  await tryRestore()
   if (disposed) return
   prefillJoinFromLink()
 })
@@ -809,6 +914,9 @@ onMounted(async () => {
 onUnmounted(() => {
   disposed = true
   clearInterval(clock)
+  clearTimeout(retryTimer)
+  document.removeEventListener('visibilitychange', handleWakeUp)
+  window.removeEventListener('online', handleWakeUp)
   if (roomId.value) {
     const {leaveRoom} = useReverb(playerId.value)
     leaveRoom(roomId.value)
@@ -842,11 +950,11 @@ const getGameStatusClass = (s) => s === 'in_progress' ? 'text-danger' : 'text-su
 
       <!-- Boutons principaux : masqués quand un salon est actif, pour libérer l'écran -->
       <div v-if="!gameCode" class="cabinet-buttons">
-        <button class="cabinet-btn stacked" type="button" :disabled="entering" @click="openCreate">
+        <button class="cabinet-btn stacked" type="button" :disabled="entering || checking" @click="openCreate">
           <span class="cabinet-btn__icon"><i class="fa-solid fa-plus"></i></span>
           <span class="cabinet-btn__label">Créer une partie</span>
         </button>
-        <button class="cabinet-btn stacked" type="button" @click="openJoin">
+        <button class="cabinet-btn stacked" type="button" :disabled="entering || checking" @click="openJoin">
           <span class="cabinet-btn__icon"><i class="fa-solid fa-right-to-bracket"></i></span>
           <span class="cabinet-btn__label">Rejoindre une partie</span>
         </button>

@@ -444,6 +444,10 @@ s'il est protégé. L'onglet **Profil** n'apparaît qu'une fois connecté.
   d'y rester connecté sans pouvoir jouer) et affiche « Autre profil ouvert » avec deux choix :
   « Reprendre en tant que X » (déconnecte le profil courant de ce navigateur et ouvre la
   connexion avec le pseudo X prérempli) ou « Retour à l'accueil » (audit QA-20, lot 8).
+- **Revenir dans sa partie** : un joueur qui se retrouve à l'accueil pendant sa partie (passage
+  par une autre application, réseau coupé) se la voit proposer dès que le serveur répond, et au
+  plus tard en touchant « Rejoindre une partie » ou « Créer une partie », sans recharger la page.
+  Une partie abandonnée, ou dont il a été exclu, n'est plus proposée.
 - **Revenir dans son salon** : un membre qui retape le code de son salon (session locale perdue,
   retour à l'accueil après une partie) y retrouve sa place — `200` « Tu es de retour dans le
   salon. », sans nouvel event `player.joined` —, même salon verrouillé, complet ou en partie

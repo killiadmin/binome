@@ -997,7 +997,107 @@ async function n14() {
     for (const b of s.bots) if (b.rt && !b.rt.closed) b.rt.close()
 }
 
-const SCENARIOS = { n1, n2, n3, n4, n5, n6, n7, n8, n8slow: () => n8({ waitLoaded: true }), n9, n11, n12, n13, n14 }
+// ─── N15 : retour d'une autre application, réseau pas encore réveillé ────────
+// Le hall s'ouvre pendant que l'API est injoignable : la partie ne doit pas être
+// oubliée. Elle est proposée dès que le serveur répond, sinon au premier appui
+// sur « Rejoindre » / « Créer ».
+
+async function n15() {
+    const s = await setupRoom(ctx, 4, 'n15h') // 5 joueurs : la partie survit à un abandon
+    const C = await joinBot('n15c', s.room)
+    await present(C, s)
+    const gameId = await startGame(ctx, { ...s, bots: [...s.bots, C] })
+    C.disconnect()
+    const session = { roomId: s.room.id, gameCode: s.room.code, playerId: C.id, hostId: s.host.id, isHost: false, gameId }
+    const id = await identity(C)
+
+    const { context } = await newPlayerContext()
+    const page = await context.newPage()
+    watch(page, 'N15')
+    // null : normal ; abort : réseau coupé ; hang : requête qui ne répond jamais
+    let network = null
+    let createdRooms = 0
+    await page.route(/\/binome\/api\/(games|rooms|profile)/, (route) => {
+        if (route.request().method() === 'POST' && /\/api\/rooms$/.test(new URL(route.request().url()).pathname)) createdRooms++
+        if (network === 'abort') return route.abort('internetdisconnected')
+        if (network === 'hang') return undefined
+        return route.continue()
+    })
+    const dialog = page.locator('.modal.show', { hasText: 'Tu as une partie en cours' })
+    const join = page.getByRole('button', { name: /Rejoindre une partie/ })
+    const create = page.getByRole('button', { name: /Créer une partie/ })
+    const shown = (timeout) => dialog.waitFor({ timeout }).then(() => true, () => false)
+
+    // Coupure brève : proposée sans rien toucher
+    network = 'abort'
+    await openAs(page, id, session, '/rooms')
+    await join.waitFor({ timeout: 10_000 })
+    await sleep(1000)
+    const early = await dialog.isVisible()
+    network = null
+    ok(!early && await shown(8000), 'N15a', 'réseau revenu juste après l\'ouverture du hall : « Partie en cours » s\'affiche toute seule')
+
+    // Coupure plus longue que les relances : l'appui sur « Rejoindre » vérifie
+    network = 'abort'
+    await openAs(page, id, session, '/rooms')
+    await join.waitFor({ timeout: 10_000 })
+    await sleep(7000)
+    createdRooms = 0
+    await create.click()
+    const told = await page.locator('.page-alert', { hasText: 'Serveur injoignable' }).waitFor({ timeout: 8000 }).then(() => true, () => false)
+    ok(told && createdRooms === 0, 'N15b', 'serveur toujours injoignable : « Créer une partie » le dit et ne crée pas de salon', { message: told, salons: createdRooms })
+    network = null
+    await join.click()
+    const viaJoin = await shown(8000)
+    ok(viaJoin, 'N15b', '« Rejoindre une partie » : propose la partie en cours au lieu de demander un code')
+    await shot(page, 'n15-rejoindre')
+    if (viaJoin) {
+        await dialog.getByRole('button', { name: /Reprendre la partie/ }).click()
+        const back = await page.getByText('Je le connais').first().waitFor({ timeout: 10_000 }).then(() => true, () => false)
+        ok(back, 'N15b', '« Reprendre la partie » : le joueur est de retour dans sa partie')
+    }
+
+    // Requête restée sans réponse, puis « Créer » : pas de second salon
+    network = 'hang'
+    await openAs(page, id, session, '/rooms')
+    await join.waitFor({ timeout: 10_000 })
+    await sleep(1000)
+    network = null
+    createdRooms = 0
+    await create.click()
+    const viaCreate = await shown(12_000)
+    ok(viaCreate && createdRooms === 0, 'N15c', '« Créer une partie » : propose la partie en cours, sans créer de salon', { fenetre: viaCreate, salons: createdRooms })
+
+    // Session locale perdue : retrouvée par le profil. Une fois la partie
+    // abandonnée, « Rejoindre » demande de nouveau un code.
+    await openAs(page, id, null, '/rooms')
+    const viaProfile = await shown(8000)
+    if (viaProfile) {
+        await dialog.getByRole('button', { name: /Abandonner/ }).click()
+        await dialog.getByRole('button', { name: /Quitter la partie/ }).click()
+        await dialog.waitFor({ state: 'hidden', timeout: 8000 }).catch(() => {})
+        await sleep(500)
+    }
+    const st = await state(ctx, gameId)
+    const askCode = async () => {
+        await join.click()
+        return page.locator('.modal.show').getByPlaceholder('Entrez le code').waitFor({ timeout: 6000 }).then(() => true, () => false)
+    }
+    const code1 = await askCode()
+    await page.reload()
+    await join.waitFor({ timeout: 10_000 })
+    await sleep(1000)
+    const again = await dialog.isVisible()
+    const code2 = !again && await askCode()
+    ok(viaProfile && st.status === 'in_progress' && code1 && code2, 'N15d', 'partie abandonnée (encore en cours pour les autres) : plus proposée, « Rejoindre » demande un code',
+        { proposee: viaProfile, statut: st.status, code: code1, reproposee_apres_rechargement: again, code_apres_rechargement: code2 })
+
+    await adminEnd(gameId)
+    await context.close()
+    for (const b of [...s.bots, C]) if (b.rt && !b.rt.closed) b.rt.close()
+}
+
+const SCENARIOS = { n1, n2, n3, n4, n5, n6, n7, n8, n8slow: () => n8({ waitLoaded: true }), n9, n11, n12, n13, n14, n15 }
 for (const name of only ?? Object.keys(SCENARIOS)) {
     console.log(`▶ ${name}`)
     const t = Date.now()
