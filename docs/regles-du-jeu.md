@@ -69,6 +69,22 @@ tirage en prend 2 au hasard et la liste `/admin/binomes` signale l'anomalie. L'o
 erreur `422` (message nommant le cosmos et les compteurs).
 `GET /cosmos` expose `playable_universe_count` par cosmos pour l'affichage côté lobby.
 
+### Univers à investiguer
+Option de l'hôte (`rooms.show_universes`, **active par défaut**, migration 14) : pendant la partie,
+tous les joueurs voient les univers que le tirage pouvait donner, pour chercher au même endroit
+sans avoir à deviner l'étendue du cosmos.
+
+- La liste (`GET /games/{game}/universes`) contient **tous les univers jouables** du cosmos imposé
+  (en mode Aléatoire : des cosmos activés et sans cosmos), **qu'un binôme en ait reçu un ou non**.
+  Rien n'indique lesquels sont en jeu.
+- Elle est **figée au tirage** (`games.universe_ids`, réécrite à chaque retirage) : un binôme
+  (dés)activé par l'administrateur en cours de partie ne la change pas. Un personnage refusé au
+  vote n'en retire jamais l'univers (ce serait un indice).
+- À l'écran, entre le personnage et l'historique : des ronds sans texte (image de l'univers, ses
+  initiales tant qu'il n'en a pas) ; un clic ouvre sa fiche — bannière, nom, description.
+- Les fiches se remplissent dans `/admin/univers`, onglet « Univers » (tout est facultatif).
+- Une partie lancée avant la migration 14 n'a pas de liste : la section n'apparaît pas.
+
 ### Vote des personnages
 Avant le round 1, chaque joueur **accepte son personnage** ou **demande à en changer** : un joueur
 qui ne connaît pas son personnage donnerait de fausses réponses. Les deux votes sont publics

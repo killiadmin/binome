@@ -110,6 +110,7 @@ $.cosmos_id                                      int | null
 $.cosmos_name                                    null | string
 $.game_mode                                      string
 $.reveal_to_eliminated                           bool
+$.show_universes                                 bool
 ```
 
 ### `room.lock.updated` (@room)

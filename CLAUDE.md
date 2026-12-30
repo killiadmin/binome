@@ -150,6 +150,13 @@ remains. Details in `docs/regles-du-jeu.md`.
   presentation per cosmos (`cosmos.description`, `cosmos.image` data URI 16/9, versioned by
   `sheet_updated_at`), public in `GET /cosmos` and `GET /cosmos-images/{id}`; shown in the lobby
   (selected cosmos + « Voir les fiches ») and in the rules (« Univers jouables », enabled cosmos).
+- Universes to investigate (migration 14, `game::universes`, `GameUniverses.vue`): host option
+  `rooms.show_universes` (on by default) showing every universe the draw could give —
+  `game::universe_pool`, frozen in `games.universe_ids` at each draw — never which ones are in play
+  (a universe missing because of a refused character or an admin change would be a clue). Per-universe
+  sheet (`universes.description`, `icon` = round image, `image` = 16/9 banner, all optional) edited in
+  /admin/univers, « Univers » toggle (`PUT /admin/universes/{id}/sheet`), images public
+  (`/universe-icons/{id}`, `/universe-images/{id}`). Not to be confused with the cosmos sheets above.
 - Erasure (GDPR, migration 9, `profile::anonymize`): a player who played cannot be deleted
   without destroying others' games (`rounds.current_player_id` / `actions.player_id` have no
   ON DELETE), so they are anonymized: pseudo → `Joueur supprimé #000123` (23 chars, untypeable),

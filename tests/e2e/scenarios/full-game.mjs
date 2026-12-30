@@ -202,6 +202,31 @@ export async function fullGame(ctx, { size = 8, rich = true, redraw = rich } = {
     await loadCharacters()
     ctx.check(bots.every((b) => b.character.forbidden_words.length === 3 && (b.character.image === null || b.character.image.startsWith('/binome/api/character-images/'))), '/me : 3 mots interdits, image en URL versionnée')
 
+    // ── UNIVERS À INVESTIGUER (migration 14) : tous les univers tirables, sans dire lesquels jouent ──
+    const investigate = async () => (await api.get('/games/:game/universes', { params: { game: gameId }, expect: 200 })).data.universes
+    const pool = await investigate()
+    ctx.check(state.settings.show_universes === true, 'univers à investiguer : option active par défaut')
+    ctx.check(bots.every((b) => pool.some((u) => u.name === b.character.universe)), 'univers à investiguer : tous les univers distribués y sont')
+    ctx.check(pool.length > Math.ceil(size / 2), 'univers à investiguer : aussi des univers non distribués', { pool: pool.length })
+    ctx.check(pool.every((u) => Object.keys(u).sort().join() === 'description,icon,id,image,name'), 'univers à investiguer : une fiche, rien qui désigne ceux en jeu', pool[0])
+
+    if (rich) {
+        // Liste figée au tirage : désactiver un binôme en cours de partie ne la change pas
+        const drawn = new Set(bots.map((b) => b.character.universe))
+        const spare = (await api.get('/admin/settings', { admin: true, expect: 200 })).data.binomes.find((b) => b.is_enabled && !drawn.has(b.universe_name) && pool.some((u) => u.id === b.universe_id))
+        const toggle = (on) => api.patch('/admin/binomes', { body: { universe_id: spare.universe_id, level_affectation: spare.level_affectation, is_enabled: on }, admin: true, expect: 200 })
+        await toggle(false)
+        ctx.check((await investigate()).length === pool.length, 'univers à investiguer : liste figée pendant la partie')
+        await toggle(true)
+        // Option coupée par l'hôte : plus rien ; les autres réglages ne bougent pas
+        const setShown = (on) => api.patch('/rooms/:room/settings', { params: { room: room.id }, body: { player_id: host.id, game_mode: 'random', show_universes: on }, expect: 200 })
+        const off = (await setShown(false)).data
+        ctx.check(off.show_universes === false && off.best_question_vote === true, 'réglage show_universes : coupé seul')
+        ctx.check((await investigate()).length === 0 && (await gameState(ctx, gameId)).settings.show_universes === false, 'univers à investiguer : option coupée, liste vide')
+        await setShown(true)
+        await ctx.refused(404, 'GET', '/games/:game/universes', { params: { game: 999999999 } }, 'univers d\'une partie inconnue')
+    }
+
     if (rich) {
         await ctx.refused(409, 'POST', '/games/:game/skip-turn', { params: { game: gameId }, body: { player_id: host.id } }, 'passer un tour pendant le vote')
         await ctx.refused(409, 'GET', '/games/:game/recap', { params: { game: gameId } }, 'récap d\'une partie en cours')

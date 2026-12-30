@@ -23,7 +23,8 @@ export const characterService = {
     },
 
     /**
-     * Liste des univers existants
+     * Liste des univers existants, avec leur fiche (description, icon, image)
+     * et `is_playable` (au moins un binôme jouable)
      * GET /api/universes
      */
     listUniverses() {

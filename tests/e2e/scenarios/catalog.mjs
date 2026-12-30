@@ -126,6 +126,39 @@ export async function catalog(ctx) {
     const cleared = (await api.delete('/admin/cosmos/:cosmos/sheet', { params: { cosmos: cosmos.id }, admin: true, expect: 200 })).data.cosmos
     ctx.check(cleared.description === null && cleared.image === null, 'fiche supprimée')
 
+    // ── Fiche d'un univers (migration 14) : icône ronde, bannière, description, tout facultatif ──
+    const uSheet = (opts) => ({ params: { universe: universe.id }, admin: true, ...opts })
+    const uForm = ({ description, icon, image, ...flags }) => {
+        const f = new FormData()
+        if (description !== undefined) f.append('description', description)
+        if (icon) f.append('icon', fixtureBlob('character.png', 'image/png'), 'icone.png')
+        if (image) f.append('image', fixtureBlob('character.png', 'image/png'), 'banniere.png')
+        for (const [k, v] of Object.entries(flags)) f.append(k, v)
+        return f
+    }
+    const inList = async () => (await api.get('/universes', { admin: true, expect: 200 })).data.universes.find((x) => x.id === universe.id)
+    const bare = await inList()
+    ctx.check(bare.description === null && bare.icon === null && bare.image === null && typeof bare.is_playable === 'boolean', 'univers neuf : pas de fiche', bare)
+    await ctx.refused(403, 'PUT', '/admin/universes/:universe/sheet', uSheet({ form: uForm({ icon: true }), admin: false }), 'fiche d\'univers sans jeton admin')
+    await ctx.refused(404, 'PUT', '/admin/universes/:universe/sheet', uSheet({ params: { universe: 999999999 }, form: uForm({ icon: true }) }), 'fiche d\'un univers inconnu')
+    await ctx.refused(422, 'PUT', '/admin/universes/:universe/sheet', uSheet({ form: uForm({ description: 'court' }) }), 'fiche d\'univers : description trop courte')
+    const notImage = new FormData()
+    notImage.append('icon', new Blob(['pas une image'], { type: 'image/png' }), 'faux.png')
+    await ctx.refused(422, 'PUT', '/admin/universes/:universe/sheet', uSheet({ form: notImage }), 'fiche d\'univers : fichier qui n\'est pas une image')
+    await ctx.refused(404, 'GET', '/universe-icons/:universe', { params: { universe: universe.id } }, 'univers sans icône')
+    const uIcon = (await api.put('/admin/universes/:universe/sheet', uSheet({ form: uForm({ icon: true }), expect: 200 }))).data.universe
+    ctx.check(uIcon.icon?.startsWith(`/binome/api/universe-icons/${universe.id}?v=`) && uIcon.image === null && uIcon.description === null, 'fiche d\'univers : icône seule acceptée', uIcon)
+    const uFull = (await api.put('/admin/universes/:universe/sheet', uSheet({ form: uForm({ description: '  Un univers de test, sans secret.  ', image: true }), expect: 200 }))).data.universe
+    ctx.check(uFull.icon !== null && uFull.image?.startsWith(`/binome/api/universe-images/${universe.id}?v=`) && uFull.description === 'Un univers de test, sans secret.', 'fiche d\'univers complétée : icône gardée', uFull)
+    for (const kind of ['icons', 'images']) {
+        const img = await api.get(`/universe-${kind}/:universe`, { params: { universe: universe.id }, raw: true, expect: 200 })
+        ctx.check(img.data.contentType.startsWith('image/png') && /immutable/.test(img.data.cacheControl ?? ''), `universe-${kind} : servie publiquement, cache immutable`)
+    }
+    ctx.check((await inList()).image === uFull.image, 'GET /universes : fiche de chaque univers')
+    const uEmpty = (await api.put('/admin/universes/:universe/sheet', uSheet({ form: uForm({ description: '', remove_icon: '1', remove_image: '1' }), expect: 200 }))).data.universe
+    ctx.check(uEmpty.description === null && uEmpty.icon === null && uEmpty.image === null, 'fiche d\'univers vidée')
+    await ctx.refused(404, 'GET', '/universe-images/:universe', { params: { universe: universe.id } }, 'bannière d\'univers retirée')
+
     for (const id of ids) {
         await api.delete('/characters/:character', { params: { character: id }, admin: true, expect: 200 })
         ctx.created.characters.delete(id)

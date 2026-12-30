@@ -142,6 +142,15 @@ export const gameService = {
         return res.data
     },
     /**
+     * « Univers à investiguer » : univers que le tirage pouvait donner, sans dire
+     * lesquels sont en jeu ; vide si l'hôte a désactivé l'option
+     * GET /api/games/{game}/universes → [{ id, name, description, icon, image }]
+     */
+    async universes(gameId) {
+        const res = await api.get(`/games/${gameId}/universes`)
+        return res.data.universes
+    },
+    /**
      * Vue omnisciente d'un joueur éliminé (option de l'hôte)
      * GET /api/games/{game}/reveal?player_id=
      */

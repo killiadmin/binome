@@ -7,6 +7,7 @@ import {useGameNotes} from '../../composables/useGameNotes'
 import QuickReactions from '../../components/game/QuickReactions.vue'
 import GameNotepad from '../../components/game/GameNotepad.vue'
 import GameRecap from '../../components/game/GameRecap.vue'
+import GameUniverses from '../../components/game/GameUniverses.vue'
 import WinnerShowcase from '../../components/game/WinnerShowcase.vue'
 import PlayerAvatar from '../../components/player/PlayerAvatar.vue'
 import RoundTransition from '../../components/game/RoundTransition.vue'
@@ -143,8 +144,10 @@ const maxCharacterChanges = ref(2)
 const notes = useGameNotes(gameId, myPlayerId.value)
 const showNotepad = ref(false)
 
-// Joueurs éliminés : options de l'hôte (GET /games/{game} → settings)
-const settings = ref({reveal_to_eliminated: false, best_question_vote: false})
+// Options de l'hôte (GET /games/{game} → settings)
+const settings = ref({reveal_to_eliminated: false, best_question_vote: false, show_universes: false})
+// « Univers à investiguer » : fiches des univers que le tirage pouvait donner
+const universes = ref([])
 // Votes « meilleure question du round », publics : [{round_id, action_id, voter_id}]
 const questionVotes = ref([])
 const votingQuestionId = ref(null)
@@ -617,6 +620,7 @@ async function loadGameState() {
   settings.value = {
     reveal_to_eliminated: !!game.settings?.reveal_to_eliminated,
     best_question_vote: !!game.settings?.best_question_vote,
+    show_universes: !!game.settings?.show_universes,
   }
   questionVotes.value = game.question_votes ?? []
 
@@ -633,11 +637,22 @@ async function loadGameState() {
     myCharacter.value = await gameService.myCharacter(gameId, myPlayerId.value)
   }
 
+  // Liste figée au tirage : relue seulement pendant le vote (retirage manqué)
+  if (settings.value.show_universes && (!universes.value.length || votingCharacters.value)) loadUniverses()
+
   restorePendingPrompts()
 
   if (game.status === 'finished' && !gameEnded.value) {
     await handleGameEnded(null, {animate: false})
   }
+}
+
+// Simple aide de jeu : un échec ne bloque pas la partie, la prochaine
+// resynchronisation réessaiera.
+async function loadUniverses() {
+  try {
+    universes.value = await gameService.universes(gameId)
+  } catch { /* section absente en attendant */ }
 }
 
 // Rouvre (ou referme) les modales qui attendent une réponse de MA part.
@@ -1031,6 +1046,7 @@ async function handleCharactersRedrawn(data) {
   const n = data.change_count ?? 1
   showNotice(`${n} joueur${n > 1 ? 's ont' : ' a'} demandé à changer : nouveau tirage pour tout le monde !`)
 
+  if (settings.value.show_universes) loadUniverses()
   if (isSpectator.value) return
   try {
     myCharacter.value = await gameService.myCharacter(gameId, myPlayerId.value)
@@ -2070,6 +2086,9 @@ function backToHome() {
           </button>
         </div>
       </div>
+
+      <!-- ── UNIVERS À INVESTIGUER (option de l'hôte) ───────────────────── -->
+      <GameUniverses v-if="settings.show_universes && universes.length" :universes="universes" />
 
       <!-- ── HISTORIQUE DES ACTIONS ─────────────────────────────────────────── -->
       <section v-if="actions.length" class="arcade-panel actions-history">

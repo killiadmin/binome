@@ -22,7 +22,7 @@ use crate::services::common::Env;
 use crate::services::{admin, catalog, controls, game, history, ideas, play, profile, rooms, score, social, Followup, Out};
 use crate::state::AppState;
 use crate::timers;
-use input::{Caller, Input};
+use input::{Caller, Files, Input};
 
 type Params = Path<HashMap<String, String>>;
 
@@ -215,6 +215,9 @@ async fn games_show(State(st): State<AppState>, Path(p): Params) -> Response {
 }
 async fn games_me(State(st): State<AppState>, Path(p): Params, input: Input) -> Response {
     st.read(move |c, env| game::me(c, env, id(&p, "game")?, &input)).await
+}
+async fn games_universes(State(st): State<AppState>, Path(p): Params) -> Response {
+    st.read(move |c, env| game::universes(c, env, id(&p, "game")?)).await
 }
 async fn games_recap(State(st): State<AppState>, Path(p): Params) -> Response {
     st.read(move |c, env| score::recap(c, env, id(&p, "game")?)).await
@@ -599,7 +602,7 @@ async fn cosmos_store(State(st): State<AppState>, input: Input) -> Response {
 }
 async fn cosmos_sheet_update(State(st): State<AppState>, Path(p): Params, req: Request) -> Response {
     match form_input(req).await {
-        Ok((input, file)) => st.write(move |tx, env| catalog::cosmos_sheet_update(tx, env, id(&p, "cosmos")?, &input, file)).await,
+        Ok((input, files)) => st.write(move |tx, env| catalog::cosmos_sheet_update(tx, env, id(&p, "cosmos")?, &input, &files)).await,
         Err(e) => e.into_response(),
     }
 }
@@ -613,7 +616,25 @@ async fn cosmos_image(State(st): State<AppState>, Path(p): Params) -> Response {
     }
 }
 async fn universes_index(State(st): State<AppState>) -> Response {
-    st.read(|c, _| catalog::universes_index(c)).await
+    st.read(|c, env| catalog::universes_index(c, env)).await
+}
+async fn universe_sheet_update(State(st): State<AppState>, Path(p): Params, req: Request) -> Response {
+    match form_input(req).await {
+        Ok((input, files)) => st.write(move |tx, env| catalog::universe_sheet_update(tx, env, id(&p, "universe")?, &input, &files)).await,
+        Err(e) => e.into_response(),
+    }
+}
+async fn universe_icon(State(st): State<AppState>, Path(p): Params) -> Response {
+    match st.db.read(move |c| catalog::universe_icon(c, id(&p, "universe")?)).await {
+        Ok((mime, bytes)) => image_response(&mime, bytes),
+        Err(e) => e.into_response(),
+    }
+}
+async fn universe_image(State(st): State<AppState>, Path(p): Params) -> Response {
+    match st.db.read(move |c| catalog::universe_image(c, id(&p, "universe")?)).await {
+        Ok((mime, bytes)) => image_response(&mime, bytes),
+        Err(e) => e.into_response(),
+    }
 }
 async fn universes_store(State(st): State<AppState>, input: Input) -> Response {
     st.write(move |tx, _| catalog::universes_store(tx, &input)).await
@@ -644,34 +665,34 @@ async fn characters_destroy(State(st): State<AppState>, Path(p): Params) -> Resp
 }
 
 /// Entrées d'un formulaire : multipart (fichiers) ou JSON / urlencoded.
-async fn form_input(req: Request) -> AppResult<(Input, Option<Vec<u8>>)> {
+async fn form_input(req: Request) -> AppResult<(Input, Files)> {
     let query = req.uri().query().map(str::to_string);
     let is_multipart = req.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|c| c.starts_with("multipart/form-data"));
     if is_multipart {
         let mp = <Multipart as axum::extract::FromRequest<()>>::from_request(req, &()).await.map_err(|_| AppError::unprocessable("Formulaire invalide."))?;
         Input::from_multipart(mp, query.as_deref()).await
     } else {
-        Ok((<Input as axum::extract::FromRequest<()>>::from_request(req, &()).await?, None))
+        Ok((<Input as axum::extract::FromRequest<()>>::from_request(req, &()).await?, Files::new()))
     }
 }
 
 async fn characters_store(State(st): State<AppState>, Path(p): Params, req: Request) -> Response {
     match form_input(req).await {
-        Ok((input, file)) => st.write(move |tx, env| catalog::character_store(tx, env, id(&p, "universe")?, &input, file)).await,
+        Ok((input, files)) => st.write(move |tx, env| catalog::character_store(tx, env, id(&p, "universe")?, &input, &files)).await,
         Err(e) => e.into_response(),
     }
 }
 async fn characters_put(State(st): State<AppState>, Path(p): Params, req: Request) -> Response {
     match form_input(req).await {
-        Ok((input, file)) => st.write(move |tx, env| catalog::character_update(tx, env, id(&p, "character")?, &input, file)).await,
+        Ok((input, files)) => st.write(move |tx, env| catalog::character_update(tx, env, id(&p, "character")?, &input, &files)).await,
         Err(e) => e.into_response(),
     }
 }
 /// POST /characters/{id} + `_method=PUT` (method spoofing utilisé par le front).
 async fn characters_post_spoofed(State(st): State<AppState>, Path(p): Params, req: Request) -> Response {
     match form_input(req).await {
-        Ok((input, file)) if input.get("_method").and_then(|v| v.as_str()).is_some_and(|m| m.eq_ignore_ascii_case("PUT")) => {
-            st.write(move |tx, env| catalog::character_update(tx, env, id(&p, "character")?, &input, file)).await
+        Ok((input, files)) if input.get("_method").and_then(|v| v.as_str()).is_some_and(|m| m.eq_ignore_ascii_case("PUT")) => {
+            st.write(move |tx, env| catalog::character_update(tx, env, id(&p, "character")?, &input, &files)).await
         }
         Ok(_) => StatusCode::METHOD_NOT_ALLOWED.into_response(),
         Err(e) => e.into_response(),
@@ -679,7 +700,7 @@ async fn characters_post_spoofed(State(st): State<AppState>, Path(p): Params, re
 }
 async fn characters_image(State(st): State<AppState>, Path(p): Params, mp: Multipart) -> Response {
     match Input::from_multipart(mp, None).await {
-        Ok((input, file)) => st.write(move |tx, env| catalog::upload_image(tx, env, id(&p, "character")?, &input, file)).await,
+        Ok((input, files)) => st.write(move |tx, env| catalog::upload_image(tx, env, id(&p, "character")?, &input, &files)).await,
         Err(e) => e.into_response(),
     }
 }
@@ -842,6 +863,7 @@ pub fn router(state: AppState) -> Router {
         .route("/admin/settings/game-modes/{mode}", patch(admin_game_mode))
         .route("/admin/cosmos/{cosmos}", patch(admin_cosmos))
         .route("/admin/cosmos/{cosmos}/sheet", axum::routing::put(cosmos_sheet_update).delete(cosmos_sheet_destroy))
+        .route("/admin/universes/{universe}/sheet", axum::routing::put(universe_sheet_update))
         .route("/admin/binomes", patch(admin_binome))
         .route("/admin/reactions", get(admin_reactions).post(admin_reaction_store))
         .route("/admin/reactions/{reaction}", patch(admin_reaction_update).delete(admin_reaction_destroy))
@@ -871,6 +893,8 @@ pub fn router(state: AppState) -> Router {
         .route("/avatars/{avatar}", get(avatar_show))
         .route("/character-images/{character}", get(character_image))
         .route("/cosmos-images/{cosmos}", get(cosmos_image))
+        .route("/universe-icons/{universe}", get(universe_icon))
+        .route("/universe-images/{universe}", get(universe_image))
         .route("/players/{player}/avatar", post(avatar_update).delete(avatar_destroy))
         .route("/rooms", post(rooms_store))
         .route("/rooms/join", post(rooms_join))
@@ -883,6 +907,7 @@ pub fn router(state: AppState) -> Router {
         .route("/rooms/{room}/players/{player}/kick", post(rooms_kick))
         .route("/games/{game}", get(games_show))
         .route("/games/{game}/me", get(games_me))
+        .route("/games/{game}/universes", get(games_universes))
         .route("/games/{game}/recap", get(games_recap))
         .route("/games/{game}/reveal", get(games_reveal))
         .route("/games/{game}/question-votes", post(games_question_vote))

@@ -10,7 +10,7 @@ use subtle::ConstantTimeEq;
 use crate::clock::now_db;
 use crate::db::{is_constraint, Q};
 use crate::error::{AppError, AppResult};
-use crate::http::input::{Input, V};
+use crate::http::input::{Files, Input, V};
 use crate::services::common::*;
 use crate::services::Out;
 use crate::support::image;
@@ -110,16 +110,15 @@ fn cosmos_sheet_json(c: &impl Q, env: &Env, id: i64) -> AppResult<Value> {
     .ok_or(AppError::NotFound)
 }
 
-/// PUT /admin/cosmos/{cosmos}/sheet (multipart ou JSON) — `description` (requise),
-/// fichier `image` facultatif (remplace l'actuelle), `remove_image` = 1 pour la retirer.
-pub fn cosmos_sheet_update(tx: &Transaction, env: &Env, id: i64, input: &Input, file: Option<Vec<u8>>) -> AppResult<Out> {
-    let name = cosmos_name(tx, Some(id))?.ok_or(AppError::NotFound)?;
-    let mut v = V::new(input).messages(&[
-        ("description.required", "La présentation est requise."),
-        ("description.min", "La présentation doit faire au moins 10 caractères."),
-        ("description.max", "La présentation ne peut pas dépasser 600 caractères."),
-    ]);
-    // Espaces de début / fin ignorés : un texte fait d'espaces manque.
+const SHEET_MESSAGES: &[(&str, &str)] = &[
+    ("description.required", "La présentation est requise."),
+    ("description.min", "La présentation doit faire au moins 10 caractères."),
+    ("description.max", "La présentation ne peut pas dépasser 600 caractères."),
+];
+
+/// Présentation d'une fiche (cosmos ou univers) : 10 à 600 caractères.
+/// Espaces de début / fin ignorés : un texte fait d'espaces manque.
+fn sheet_description(v: &mut V, input: &Input, required: bool) -> Option<String> {
     let description = match input.get("description") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(s.trim().to_string()).filter(|t| !t.is_empty()),
@@ -128,9 +127,11 @@ pub fn cosmos_sheet_update(tx: &Transaction, env: &Env, id: i64, input: &Input, 
             Some(String::new())
         }
     };
-    let description = match description {
+    match description {
         None => {
-            v.fail("description", "required", "The description field is required.".into());
+            if required {
+                v.fail("description", "required", "The description field is required.".into());
+            }
             None
         }
         Some(t) if t.chars().count() < SHEET_DESCRIPTION_MIN => {
@@ -142,9 +143,17 @@ pub fn cosmos_sheet_update(tx: &Transaction, env: &Env, id: i64, input: &Input, 
             None
         }
         Some(t) => Some(t),
-    };
+    }
+}
+
+/// PUT /admin/cosmos/{cosmos}/sheet (multipart ou JSON) — `description` (requise),
+/// fichier `image` facultatif (remplace l'actuelle), `remove_image` = 1 pour la retirer.
+pub fn cosmos_sheet_update(tx: &Transaction, env: &Env, id: i64, input: &Input, files: &Files) -> AppResult<Out> {
+    let name = cosmos_name(tx, Some(id))?.ok_or(AppError::NotFound)?;
+    let mut v = V::new(input).messages(SHEET_MESSAGES);
+    let description = sheet_description(&mut v, input, true);
     let remove_image = v.opt_bool("remove_image").unwrap_or(false);
-    let image = check_upload(&mut v, file.as_ref(), false);
+    let image = check_upload(&mut v, "image", files, false);
     v.finish()?;
     let description = description.expect("validé");
     let now = now_db();
@@ -169,6 +178,48 @@ pub fn cosmos_sheet_destroy(tx: &Transaction, env: &Env, id: i64) -> AppResult<O
 /// GET /cosmos-images/{cosmos} → (type, octets)
 pub fn cosmos_image(c: &impl Q, id: i64) -> AppResult<(String, Vec<u8>)> {
     let data: Option<String> = c.opt("SELECT image FROM cosmos WHERE id = ?1", [id], |r| r.get(0))?.flatten();
+    data.as_deref().and_then(image::decode_data_uri).ok_or(AppError::NotFound)
+}
+
+// ─── Fiches de présentation des univers (migration 14) ─────────────────────
+//
+// Montrées pendant la partie (« Univers à investiguer ») : icône ronde, puis
+// bannière et présentation au clic. Tout est facultatif, la fiche se remplit
+// en plusieurs fois.
+
+/// PUT /admin/universes/{universe}/sheet (multipart ou JSON) — `description`
+/// (absente ou vide : retirée), fichiers `icon` et `image` facultatifs (remplacent
+/// les actuels), `remove_icon` / `remove_image` = 1 pour les retirer.
+pub fn universe_sheet_update(tx: &Transaction, env: &Env, id: i64, input: &Input, files: &Files) -> AppResult<Out> {
+    let name: String = tx.opt("SELECT name FROM universes WHERE id = ?1", [id], |r| r.get(0))?.ok_or(AppError::NotFound)?;
+    let mut v = V::new(input).messages(SHEET_MESSAGES);
+    let description = sheet_description(&mut v, input, false);
+    let remove_icon = v.opt_bool("remove_icon").unwrap_or(false);
+    let remove_image = v.opt_bool("remove_image").unwrap_or(false);
+    let icon = check_upload(&mut v, "icon", files, false);
+    let image = check_upload(&mut v, "image", files, false);
+    v.finish()?;
+    // Un fichier envoyé l'emporte sur la demande de retrait
+    tx.run(
+        "UPDATE universes SET description = ?1,
+             icon = COALESCE(?2, CASE WHEN ?3 THEN NULL ELSE icon END),
+             image = COALESCE(?4, CASE WHEN ?5 THEN NULL ELSE image END),
+             sheet_updated_at = ?6 WHERE id = ?7",
+        (&description, &icon, remove_icon, &image, remove_image, now_db(), id),
+    )?;
+    let sheet = tx.opt(&format!("SELECT {UNIVERSE_SHEET_COLS} FROM universes u WHERE u.id = ?1"), [id], |r| universe_sheet_row(env, r))?;
+    Ok(Out::ok(json!({ "message": format!("Fiche « {name} » enregistrée."), "universe": sheet })))
+}
+
+/// GET /universe-icons/{universe} → (type, octets)
+pub fn universe_icon(c: &impl Q, id: i64) -> AppResult<(String, Vec<u8>)> {
+    let data: Option<String> = c.opt("SELECT icon FROM universes WHERE id = ?1", [id], |r| r.get(0))?.flatten();
+    data.as_deref().and_then(image::decode_data_uri).ok_or(AppError::NotFound)
+}
+
+/// GET /universe-images/{universe} → (type, octets)
+pub fn universe_image(c: &impl Q, id: i64) -> AppResult<(String, Vec<u8>)> {
+    let data: Option<String> = c.opt("SELECT image FROM universes WHERE id = ?1", [id], |r| r.get(0))?.flatten();
     data.as_deref().and_then(image::decode_data_uri).ok_or(AppError::NotFound)
 }
 
@@ -218,19 +269,24 @@ fn universe_json(c: &impl Q, id: i64) -> AppResult<Value> {
     .unwrap_or(Value::Null))
 }
 
-pub fn universes_index(c: &impl Q) -> AppResult<Out> {
+/// GET /universes — avec leur fiche ; `is_playable` : au moins un binôme jouable,
+/// donc montré aux joueurs pendant une partie dans son cosmos.
+pub fn universes_index(c: &impl Q, env: &Env) -> AppResult<Out> {
+    let playable = crate::services::controls::playable_universes_sql();
     let list = c.all(
-        "SELECT u.id, u.name, u.cosmos_id, co.name, (SELECT COUNT(*) FROM characters ch WHERE ch.universe_id = u.id)
-         FROM universes u LEFT JOIN cosmos co ON co.id = u.cosmos_id ORDER BY u.name",
+        &format!(
+            "SELECT {UNIVERSE_SHEET_COLS}, u.cosmos_id, co.name,
+                    (SELECT COUNT(*) FROM characters ch WHERE ch.universe_id = u.id), u.id IN ({playable})
+             FROM universes u LEFT JOIN cosmos co ON co.id = u.cosmos_id ORDER BY u.name"
+        ),
         [],
         |r| {
-            Ok(json!({
-                "id": r.get::<_, i64>(0)?,
-                "name": r.get::<_, String>(1)?,
-                "cosmos_id": r.get::<_, Option<i64>>(2)?,
-                "cosmos_name": r.get::<_, Option<String>>(3)?,
-                "characters_count": r.get::<_, i64>(4)?,
-            }))
+            let mut u = universe_sheet_row(env, r)?;
+            u["cosmos_id"] = json!(r.get::<_, Option<i64>>(6)?);
+            u["cosmos_name"] = json!(r.get::<_, Option<String>>(7)?);
+            u["characters_count"] = json!(r.get::<_, i64>(8)?);
+            u["is_playable"] = json!(r.get::<_, bool>(9)?);
+            Ok(u)
         },
     )?;
     Ok(Out::ok(json!({ "universes": list })))
@@ -408,20 +464,20 @@ pub fn restore(tx: &Transaction, input: &Input) -> AppResult<Out> {
 }
 
 /// Règles Laravel `image|mimes:jpeg,jpg,png,gif,webp|max:4096`.
-fn check_upload(v: &mut V, bytes: Option<&Vec<u8>>, required: bool) -> Option<String> {
-    let Some(bytes) = bytes else {
+fn check_upload(v: &mut V, field: &str, files: &Files, required: bool) -> Option<String> {
+    let Some(bytes) = files.get(field) else {
         if required {
-            v.fail("image", "required", "The image field is required.".into());
+            v.fail(field, "required", format!("The {field} field is required."));
         }
         return None;
     };
     match image::to_data_uri(bytes) {
         None => {
-            v.fail("image", "image", "The image field must be an image.".into());
+            v.fail(field, "image", format!("The {field} field must be an image."));
             None
         }
         Some(_) if bytes.len() > 4096 * 1024 => {
-            v.fail("image", "max", "The image field must not be greater than 4096 kilobytes.".into());
+            v.fail(field, "max", format!("The {field} field must not be greater than 4096 kilobytes."));
             None
         }
         Some(uri) => Some(uri),
@@ -454,7 +510,7 @@ struct CharacterForm {
     status: Option<String>,
 }
 
-fn character_form(tx: &Transaction, input: &Input, file: Option<&Vec<u8>>) -> AppResult<CharacterForm> {
+fn character_form(tx: &Transaction, input: &Input, files: &Files) -> AppResult<CharacterForm> {
     let mut v = V::new(input).messages(&[
         ("name.required", "Le nom du personnage est requis."),
         ("name.min", "Le nom du personnage doit faire au moins 2 caractères."),
@@ -464,7 +520,7 @@ fn character_form(tx: &Transaction, input: &Input, file: Option<&Vec<u8>>) -> Ap
     let name = v.req_str("name", Some(2), Some(50));
     let universe_id = v.opt_int("universe_id");
     let universe_id = v.exists(tx, "universe_id", universe_id, "SELECT 1 FROM universes WHERE id = ?1")?;
-    let image = check_upload(&mut v, file, false);
+    let image = check_upload(&mut v, "image", files, false);
     let words = v.req_str_array("forbidden_words", Some(3), 50);
     let level = v.req_int("level_affectation");
     v.min_int("level_affectation", level, 1);
@@ -475,11 +531,11 @@ fn character_form(tx: &Transaction, input: &Input, file: Option<&Vec<u8>>) -> Ap
 }
 
 /// POST /universes/{universe}/characters (multipart) — créé validé.
-pub fn character_store(tx: &Transaction, env: &Env, universe_id: i64, input: &Input, file: Option<Vec<u8>>) -> AppResult<Out> {
+pub fn character_store(tx: &Transaction, env: &Env, universe_id: i64, input: &Input, files: &Files) -> AppResult<Out> {
     if !tx.exists("SELECT 1 FROM universes WHERE id = ?1", [universe_id])? {
         return Err(AppError::NotFound);
     }
-    let f = character_form(tx, input, file.as_ref())?;
+    let f = character_form(tx, input, files)?;
     let s = unique_slug(tx, "characters", &f.name, "AND universe_id = ?2", &[universe_id])?;
     let now = now_db();
     let id = tx.insert(
@@ -491,9 +547,9 @@ pub fn character_store(tx: &Transaction, env: &Env, universe_id: i64, input: &In
 }
 
 /// PUT /characters/{character} (ou POST + `_method=PUT`, forme du front).
-pub fn character_update(tx: &Transaction, env: &Env, id: i64, input: &Input, file: Option<Vec<u8>>) -> AppResult<Out> {
+pub fn character_update(tx: &Transaction, env: &Env, id: i64, input: &Input, files: &Files) -> AppResult<Out> {
     let current = character(tx, id)?.ok_or(AppError::NotFound)?;
-    let f = character_form(tx, input, file.as_ref())?;
+    let f = character_form(tx, input, files)?;
     let universe_id = f.universe_id.unwrap_or(current.universe_id);
     let slug_value: Option<String> = if f.name != current.name || universe_id != current.universe_id {
         Some(unique_slug(tx, "characters", &f.name, "AND universe_id = ?2 AND id != ?3", &[universe_id, id])?)
@@ -531,12 +587,12 @@ pub fn forbidden_words(tx: &Transaction, id: i64, input: &Input) -> AppResult<Ou
 }
 
 /// POST /characters/{character}/image (multipart)
-pub fn upload_image(tx: &Transaction, env: &Env, id: i64, input: &Input, file: Option<Vec<u8>>) -> AppResult<Out> {
+pub fn upload_image(tx: &Transaction, env: &Env, id: i64, input: &Input, files: &Files) -> AppResult<Out> {
     if character(tx, id)?.is_none() {
         return Err(AppError::NotFound);
     }
     let mut v = V::new(input);
-    let uri = check_upload(&mut v, file.as_ref(), true);
+    let uri = check_upload(&mut v, "image", files, true);
     v.finish()?;
     tx.run("UPDATE characters SET image = ?1, updated_at = ?2 WHERE id = ?3", (uri.expect("validé"), now_db(), id))?;
     let ch = character(tx, id)?.expect("existe");

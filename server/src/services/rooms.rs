@@ -260,6 +260,7 @@ fn join_body(tx: &Transaction, env: &Env, room: &Room, player: &Player, players:
             "cosmos_name": cosmos_name(tx, room.cosmos_id)?,
             "reveal_to_eliminated": room.reveal_to_eliminated,
             "best_question_vote": room.best_question_vote,
+            "show_universes": room.show_universes,
             "current_game_id": current_game_id(tx, room.id)?,
             "players": players,
         },
@@ -281,6 +282,7 @@ pub fn show(c: &impl Q, env: &Env, room_id: i64) -> AppResult<Out> {
             "cosmos_name": cosmos_name(c, room.cosmos_id)?,
             "reveal_to_eliminated": room.reveal_to_eliminated,
             "best_question_vote": room.best_question_vote,
+            "show_universes": room.show_universes,
             "created_by": room.created_by,
             "current_game_id": current_game_id(c, room.id)?,
             "players": players_payload(c, env, room.id)?,
@@ -343,6 +345,7 @@ pub fn settings(tx: &Transaction, env: &Env, room_id: i64, input: &Input) -> App
     };
     let reveal = v.opt_bool("reveal_to_eliminated");
     let best = v.opt_bool("best_question_vote");
+    let universes = v.opt_bool("show_universes");
     v.finish()?;
     let (pid, mode) = (pid.expect("validé"), mode.expect("validé"));
 
@@ -351,9 +354,10 @@ pub fn settings(tx: &Transaction, env: &Env, room_id: i64, input: &Input) -> App
     crate::services::controls::check_settings_choice(tx, &room, &mode, cosmos_id)?;
     let reveal = reveal.unwrap_or(room.reveal_to_eliminated);
     let best = best.unwrap_or(room.best_question_vote);
+    let universes = universes.unwrap_or(room.show_universes);
     tx.run(
-        "UPDATE rooms SET game_mode = ?1, cosmos_id = ?2, reveal_to_eliminated = ?3, best_question_vote = ?4, updated_at = ?5 WHERE id = ?6",
-        (&mode, cosmos_id, reveal, best, now_db(), room.id),
+        "UPDATE rooms SET game_mode = ?1, cosmos_id = ?2, reveal_to_eliminated = ?3, best_question_vote = ?4, show_universes = ?5, updated_at = ?6 WHERE id = ?7",
+        (&mode, cosmos_id, reveal, best, universes, now_db(), room.id),
     )?;
     let body = json!({
         "game_mode": mode,
@@ -361,6 +365,7 @@ pub fn settings(tx: &Transaction, env: &Env, room_id: i64, input: &Input) -> App
         "cosmos_name": cosmos_name(tx, cosmos_id)?,
         "reveal_to_eliminated": reveal,
         "best_question_vote": best,
+        "show_universes": universes,
     });
     let mut response = json!({ "message": "Configuration mise à jour." });
     response.as_object_mut().expect("objet").extend(body.as_object().expect("objet").clone());

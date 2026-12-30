@@ -22,13 +22,13 @@
 - Dates : deux formats coexistent selon la route — `date:iso8601` = `2026-11-11T10:00:00+00:00`,
   `date:eloquent` = `2026-11-11T10:00:00.000000Z`. Les deux sont à reproduire là où ils apparaissent.
 - Booléens : certains champs sortent en `0` / `1` (`int`), ex. `players[].is_ready`. À reproduire.
-- Images (`/avatars`, `/character-images`, `/cosmos-images`, `/reactions/:id/image`) : binaire, `Cache-Control: public, max-age=31536000, immutable`,
+- Images (`/avatars`, `/character-images`, `/cosmos-images`, `/universe-icons`, `/universe-images`, `/reactions/:id/image`) : binaire, `Cache-Control: public, max-age=31536000, immutable`,
   `X-Content-Type-Options: nosniff`. URLs renvoyées : `/binome/api/...?v=<updated_at timestamp>`.
 - Limites de débit (par joueur, jamais par IP) : chat 20/min, réactions 30/min, emojis 5/min, avatars 10/min.
 
 ## Couverture
 
-91 routes ; 91 observées par le banc.
+95 routes ; 95 observées par le banc.
 Toutes les routes sont observées.
 
 ## Routes
@@ -87,7 +87,7 @@ $.message                                        string
 
 ### `GET /api/universes`
 
-Univers + cosmos + `characters_count` — accès : admin
+Univers + cosmos + `characters_count`, fiche (`description`, `icon`, `image`) et `is_playable` (au moins un binôme jouable) — accès : admin
 
 Statuts observés : `200`
 
@@ -100,7 +100,11 @@ $.universes[]                                    object
 $.universes[].characters_count                   int
 $.universes[].cosmos_id                          int | null
 $.universes[].cosmos_name                        null | string
+$.universes[].description                        null | string
+$.universes[].icon                               null | string
 $.universes[].id                                 int
+$.universes[].image                              null | string
+$.universes[].is_playable                        bool
 $.universes[].name                               string
 ```
 
@@ -647,6 +651,25 @@ $.cosmos.id                                      int
 $.cosmos.image                                   null
 $.cosmos.name                                    string
 $.message                                        string
+```
+
+### `PUT /api/admin/universes/:universe/sheet`
+
+Fiche d'un univers (multipart ou JSON), tout facultatif : `description` 10–600 car. (absente ou vide : retirée), fichiers `icon` (carrée, montrée en rond) et `image` (bannière 16/9) qui remplacent les actuels, `remove_icon=1` / `remove_image=1` pour les retirer — accès : admin
+
+Statuts observés : `200`, `403`, `404`, `422`
+
+Réponse `200` :
+
+```
+$                                                object
+$.message                                        string
+$.universe                                       object
+$.universe.description                           null | string
+$.universe.icon                                  null | string
+$.universe.id                                    int
+$.universe.image                                 null | string
+$.universe.name                                  string
 ```
 
 ### `PATCH /api/admin/binomes`
@@ -1275,6 +1298,34 @@ $.cache_control                                  string
 $.content_type                                   string
 ```
 
+### `GET /api/universe-icons/:universe`
+
+Image ronde d'un univers (cache 1 an, URL versionnée `?v=` sur la dernière modification de sa fiche) — accès : public
+
+Statuts observés : `200`, `404`
+
+Réponse `200` (binaire) :
+
+```
+$                                                object
+$.cache_control                                  string
+$.content_type                                   string
+```
+
+### `GET /api/universe-images/:universe`
+
+Bannière d'un univers (idem) — accès : public
+
+Statuts observés : `200`, `404`
+
+Réponse `200` (binaire) :
+
+```
+$                                                object
+$.cache_control                                  string
+$.content_type                                   string
+```
+
 ### `POST /api/players/:player/avatar`
 
 Enregistrer sa photo (JPEG carré 64–512 px ≤ 200 ko) — accès : player_id = :player · 10/min
@@ -1376,6 +1427,7 @@ $.room.players[].id                              int
 $.room.players[].is_ready                        int
 $.room.players[].pseudo                          string
 $.room.reveal_to_eliminated                      bool
+$.room.show_universes                            bool
 ```
 
 ### `GET /api/rooms/:room`
@@ -1406,11 +1458,12 @@ $.room.players[].id                              int
 $.room.players[].is_ready                        int
 $.room.players[].pseudo                          string
 $.room.reveal_to_eliminated                      bool
+$.room.show_universes                            bool
 ```
 
 ### `PATCH /api/rooms/:room/settings`
 
-Mode de jeu + options éliminés — accès : hôte (ou délégué : hôte hors ligne depuis 30 s, premier membre connecté)
+Mode de jeu + options (`reveal_to_eliminated`, `best_question_vote`, `show_universes`) ; une option absente garde sa valeur — accès : hôte (ou délégué : hôte hors ligne depuis 30 s, premier membre connecté)
 
 Statuts observés : `200`, `403`, `422`
 
@@ -1424,6 +1477,7 @@ $.cosmos_name                                    null | string
 $.game_mode                                      string
 $.message                                        string
 $.reveal_to_eliminated                           bool
+$.show_universes                                 bool
 ```
 
 ### `PATCH /api/rooms/:room/ready`
@@ -1574,6 +1628,7 @@ $.question_votes[].voter_id                      int
 $.settings                                       object
 $.settings.best_question_vote                    bool
 $.settings.reveal_to_eliminated                  bool
+$.settings.show_universes                        bool
 $.status                                         string
 ```
 
@@ -1595,6 +1650,25 @@ $.character.id                                   int
 $.character.image                                string
 $.character.name                                 string
 $.character.universe                             string
+```
+
+### `GET /api/games/:game/universes`
+
+« Univers à investiguer » : fiches des univers que le tirage pouvait donner (liste figée au tirage), sans dire lesquels sont en jeu ; vide si l'hôte a coupé l'option — accès : public
+
+Statuts observés : `200`, `404`
+
+Réponse `200` :
+
+```
+$                                                object
+$.universes                                      array
+$.universes[]                                    object
+$.universes[].description                        null
+$.universes[].icon                               null
+$.universes[].id                                 int
+$.universes[].image                              null
+$.universes[].name                               string
 ```
 
 ### `GET /api/games/:game/recap`

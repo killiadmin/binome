@@ -98,6 +98,22 @@ export const adminService = {
         return api.delete(`/admin/cosmos/${id}/sheet`)
     },
 
+    /**
+     * Fiche d'un univers (« Univers à investiguer » pendant la partie) : tout est
+     * facultatif ; description vide = retirée, image sans fichier ni remove = gardée
+     * PUT /api/admin/universes/{id}/sheet (multipart) — description, icon? (File, carrée),
+     * image? (File, bannière 16/9), remove_icon?, remove_image?
+     */
+    saveUniverseSheet(id, { description = '', iconFile = null, imageFile = null, removeIcon = false, removeImage = false }) {
+        const formData = new FormData()
+        formData.append('description', description)
+        if (iconFile) formData.append('icon', iconFile)
+        if (imageFile) formData.append('image', imageFile)
+        if (removeIcon) formData.append('remove_icon', '1')
+        if (removeImage) formData.append('remove_image', '1')
+        return api.put(`/admin/universes/${id}/sheet`, formData, { headers: { 'Content-Type': undefined } })
+    },
+
     /** PATCH /api/admin/binomes — { universe_id, level_affectation, is_enabled } */
     setBinome(universeId, level, isEnabled) {
         return api.patch('/admin/binomes', { universe_id: universeId, level_affectation: level, is_enabled: isEnabled })

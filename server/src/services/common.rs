@@ -82,10 +82,12 @@ pub struct Room {
     pub cosmos_id: Option<i64>,
     pub reveal_to_eliminated: bool,
     pub best_question_vote: bool,
+    /// Univers tirables montrés pendant la partie (migration 14).
+    pub show_universes: bool,
     pub created_by: i64,
 }
 
-const ROOM_COLS: &str = "id, code, is_locked, max_players, game_mode, cosmos_id, reveal_to_eliminated, best_question_vote, created_by";
+const ROOM_COLS: &str = "id, code, is_locked, max_players, game_mode, cosmos_id, reveal_to_eliminated, best_question_vote, created_by, show_universes";
 
 fn room_row(r: &Row) -> rusqlite::Result<Room> {
     Ok(Room {
@@ -98,6 +100,7 @@ fn room_row(r: &Row) -> rusqlite::Result<Room> {
         reveal_to_eliminated: r.get(6)?,
         best_question_vote: r.get(7)?,
         created_by: r.get(8)?,
+        show_universes: r.get(9)?,
     })
 }
 
@@ -212,6 +215,24 @@ pub fn cosmos_image_url(env: &Env, id: i64, has_image: bool, sheet_updated_at: O
         Value::Null
     }
 }
+
+/// Fiche d'un univers (migration 14), colonnes de [`UNIVERSE_SHEET_COLS`]. `icon` :
+/// image ronde ; `image` : bannière. Images publiques, versionnées comme celles des cosmos.
+pub fn universe_sheet_row(env: &Env, r: &Row) -> rusqlite::Result<Value> {
+    let id: i64 = r.get(0)?;
+    let version = clock::unix(r.get::<_, Option<String>>(3)?.as_deref());
+    let url = |has_image: bool, kind: &str| has_image.then(|| format!("{}/api/universe-{kind}/{id}?v={version}", env.prefix));
+    Ok(json!({
+        "id": id,
+        "name": r.get::<_, String>(1)?,
+        "description": r.get::<_, Option<String>>(2)?,
+        "icon": url(r.get(4)?, "icons"),
+        "image": url(r.get(5)?, "images"),
+    }))
+}
+
+/// Colonnes lues par [`universe_sheet_row`], sur `universes u`.
+pub const UNIVERSE_SHEET_COLS: &str = "u.id, u.name, u.description, u.sheet_updated_at, u.icon IS NOT NULL, u.image IS NOT NULL";
 
 /// L'image d'un emoji ne change jamais (seuls son nom et son état) : la signature
 /// porte sur sa date de création, stable, pour que les URL déjà affichées restent

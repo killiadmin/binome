@@ -448,6 +448,7 @@
     "$.settings": "object",
     "$.settings.best_question_vote": "bool",
     "$.settings.reveal_to_eliminated": "bool",
+    "$.settings.show_universes": "bool",
     "$.status": "string"
   },
   "GET /api/games/:game 404": {
@@ -561,6 +562,20 @@
     "$.binomes[].universe": "string"
   },
   "GET /api/games/:game/reveal 403": {
+    "$": "object",
+    "$.message": "string"
+  },
+  "GET /api/games/:game/universes 200": {
+    "$": "object",
+    "$.universes": "array",
+    "$.universes[]": "object",
+    "$.universes[].description": "null",
+    "$.universes[].icon": "null",
+    "$.universes[].id": "int",
+    "$.universes[].image": "null",
+    "$.universes[].name": "string"
+  },
+  "GET /api/games/:game/universes 404": {
     "$": "object",
     "$.message": "string"
   },
@@ -820,9 +835,28 @@
     "$.room.players[].id": "int",
     "$.room.players[].is_ready": "int",
     "$.room.players[].pseudo": "string",
-    "$.room.reveal_to_eliminated": "bool"
+    "$.room.reveal_to_eliminated": "bool",
+    "$.room.show_universes": "bool"
   },
   "GET /api/rooms/:room 404": {
+    "$": "object",
+    "$.message": "string"
+  },
+  "GET /api/universe-icons/:universe 200 [binaire]": {
+    "$": "object",
+    "$.cache_control": "string",
+    "$.content_type": "string"
+  },
+  "GET /api/universe-icons/:universe 404": {
+    "$": "object",
+    "$.message": "string"
+  },
+  "GET /api/universe-images/:universe 200 [binaire]": {
+    "$": "object",
+    "$.cache_control": "string",
+    "$.content_type": "string"
+  },
+  "GET /api/universe-images/:universe 404": {
     "$": "object",
     "$.message": "string"
   },
@@ -833,7 +867,11 @@
     "$.universes[].characters_count": "int",
     "$.universes[].cosmos_id": "int | null",
     "$.universes[].cosmos_name": "null | string",
+    "$.universes[].description": "null | string",
+    "$.universes[].icon": "null | string",
     "$.universes[].id": "int",
+    "$.universes[].image": "null | string",
+    "$.universes[].is_playable": "bool",
     "$.universes[].name": "string"
   },
   "PATCH /api/admin/binomes 200": {
@@ -1079,7 +1117,8 @@
     "$.cosmos_name": "null | string",
     "$.game_mode": "string",
     "$.message": "string",
-    "$.reveal_to_eliminated": "bool"
+    "$.reveal_to_eliminated": "bool",
+    "$.show_universes": "bool"
   },
   "PATCH /api/rooms/:room/settings 403": {
     "$": "object",
@@ -1732,7 +1771,8 @@
     "$.room.players[].id": "int",
     "$.room.players[].is_ready": "int",
     "$.room.players[].pseudo": "string",
-    "$.room.reveal_to_eliminated": "bool"
+    "$.room.reveal_to_eliminated": "bool",
+    "$.room.show_universes": "bool"
   },
   "POST /api/rooms/join 403": {
     "$": "object",
@@ -1803,6 +1843,33 @@
     "$.errors": "object",
     "$.errors.description": "array",
     "$.errors.description[]": "string",
+    "$.message": "string"
+  },
+  "PUT /api/admin/universes/:universe/sheet 200": {
+    "$": "object",
+    "$.message": "string",
+    "$.universe": "object",
+    "$.universe.description": "null | string",
+    "$.universe.icon": "null | string",
+    "$.universe.id": "int",
+    "$.universe.image": "null | string",
+    "$.universe.name": "string"
+  },
+  "PUT /api/admin/universes/:universe/sheet 403": {
+    "$": "object",
+    "$.message": "string"
+  },
+  "PUT /api/admin/universes/:universe/sheet 404": {
+    "$": "object",
+    "$.message": "string"
+  },
+  "PUT /api/admin/universes/:universe/sheet 422": {
+    "$": "object",
+    "$.errors": "object",
+    "$.errors.description": "array",
+    "$.errors.description[]": "string",
+    "$.errors.icon": "array",
+    "$.errors.icon[]": "string",
     "$.message": "string"
   },
   "PUT /api/characters/:character 200": {
@@ -2159,7 +2226,8 @@
     "$.cosmos_id": "int | null",
     "$.cosmos_name": "null | string",
     "$.game_mode": "string",
-    "$.reveal_to_eliminated": "bool"
+    "$.reveal_to_eliminated": "bool",
+    "$.show_universes": "bool"
   },
   "event round.started @game": {
     "$": "object",

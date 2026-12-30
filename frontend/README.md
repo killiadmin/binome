@@ -39,6 +39,7 @@ src/
 │   ├── game/
 │   │   ├── GameNotepad.vue        # Bloc-notes privé (modale) : note libre + une note par joueur
 │   │   ├── GameRecap.vue          # Récap de fin : trophées, qui a trouvé qui, binômes, partage
+│   │   ├── GameUniverses.vue      # « Les univers à investiguer » : ronds + fiche au clic (option de l'hôte)
 │   │   ├── QuickReactions.vue     # Bouton flottant de réactions (GET /reactions) + animation des réactions reçues
 │   │   └── ReactionEditor.vue     # Création d'un emoji : selfie / image → recadrage 128 px → nom (joueur ou admin)
 │   ├── player/
@@ -419,6 +420,8 @@ Page principale du lobby. Gère :
 - **Mode de jeu** (hôte) → `PATCH /api/rooms/{room}/settings` : « Aléatoire » ou « Cosmos imposé »
   (dropdown alimenté par `characterService.listCosmos()`, options grisées si
   `playable_universe_count < ceil(nbJoueurs / 2)`). Les autres joueurs voient le mode en lecture seule.
+- **Options** (hôte, même route) : « Univers à investiguer » (`show_universes`), « Vue omnisciente »
+  et « Vote meilleure question », toutes actives par défaut ; les autres joueurs en voient l'effet
 - **Quitter le salon** → `DELETE /api/rooms/{room}/leave` + confirmation modal
 - **Lancer la partie** → `POST /api/rooms/{room}/start` (hôte uniquement ; bouton désactivé tant
   qu'un cosmos infaisable ou aucun cosmos n'est choisi en mode « Cosmos imposé »)
@@ -608,8 +611,13 @@ Page de jeu principale. Gère :
 - Les modales réponse / confirmation se referment si `answer.given` / `accusation.confirmed`
   concerne leur action (réponse donnée depuis un autre onglet, tour passé) et à la fin de partie.
 
-#### Bloc-notes, réactions, récap
+#### Univers, bloc-notes, réactions, récap
 
+- **Univers à investiguer** (`GameUniverses.vue`, si `settings.show_universes`) : liste de
+  `GET /games/{game}/universes`, chargée une fois (relue pendant le vote et après un retirage) ;
+  un échec ne bloque pas la partie. Ronds de 48 px : `icon`, à défaut la bannière `image`, à défaut
+  les initiales. La fiche réutilise `UniverseSheet`. Images saisies dans `AdminUniversesPage`
+  (onglet « Univers ») : recadrage 1:1 en 192 px et 16/9 en 960 × 540.
 - **Bloc-notes** (`composables/useGameNotes.js`) : `localStorage` uniquement, clé
   `binome:notes:{gameId}:{playerId}`, jamais envoyé au serveur ; les notes des autres parties
   sont purgées au chargement. Éditable depuis la fiche d'un joueur ou la modale `GameNotepad`.

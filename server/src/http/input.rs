@@ -18,6 +18,9 @@ use crate::error::{AppError, AppResult};
 #[derive(Debug, Default, Clone)]
 pub struct Input(pub Map<String, Value>, pub Caller);
 
+/// Fichiers d'un formulaire multipart, par nom de champ (`image`, `icon`).
+pub type Files = HashMap<String, Vec<u8>>;
+
 /// Auteur de la requête selon son jeton de profil (`X-Profile-Token`), établi par
 /// le middleware `identify` du routeur avant le service (extension de requête).
 ///
@@ -91,16 +94,16 @@ impl Input {
         self.0.get(key).filter(|v| !v.is_null())
     }
 
-    /// Lecture d'un multipart : champs + premier fichier `image`.
-    pub async fn from_multipart(mut mp: Multipart, query: Option<&str>) -> AppResult<(Input, Option<Vec<u8>>)> {
+    /// Lecture d'un multipart : champs + fichiers non vides, par nom de champ.
+    pub async fn from_multipart(mut mp: Multipart, query: Option<&str>) -> AppResult<(Input, Files)> {
         let mut input = Input::default();
-        let mut image = None;
+        let mut files = Files::new();
         while let Some(field) = mp.next_field().await.map_err(|e| AppError::unprocessable(format!("Formulaire invalide : {e}")))? {
             let name = field.name().unwrap_or_default().to_string();
             if field.file_name().is_some() {
                 let bytes = field.bytes().await.map_err(|_| AppError::unprocessable("Fichier illisible."))?;
-                if name == "image" && !bytes.is_empty() {
-                    image = Some(bytes.to_vec());
+                if !bytes.is_empty() {
+                    files.insert(name, bytes.to_vec());
                 }
             } else {
                 let text = field.text().await.unwrap_or_default();
@@ -108,7 +111,7 @@ impl Input {
             }
         }
         input.merge_query(query);
-        Ok((input, image))
+        Ok((input, files))
     }
 }
 

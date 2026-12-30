@@ -14,7 +14,7 @@ use crate::error::{AppError, AppResult};
 use crate::http::input::{Input, V};
 use crate::realtime::hub::Event;
 use crate::services::common::*;
-use crate::services::controls::PLAYABLE_CHARACTER;
+use crate::services::controls::{playable_universes_sql, PLAYABLE_CHARACTER};
 use crate::services::play::create_round;
 use crate::services::{Events, Out};
 
@@ -103,7 +103,35 @@ fn assign_binomes(tx: &Transaction, game_id: i64, players: &[i64], room: &Room, 
             )?;
         }
     }
+    tx.run("UPDATE games SET universe_ids = ?1 WHERE id = ?2", (serde_json::to_string(&universe_pool(tx, room, taken)?).expect("json"), game_id))?;
     Ok(())
+}
+
+/// Univers que le tirage pouvait donner, montrés aux joueurs pendant la partie
+/// (« Univers à investiguer »). Les personnages refusés au vote n'entrent pas en
+/// compte : un univers absent de la liste trahirait un refus. Les univers `taken`
+/// (binôme exclu, gardé au retirage) y restent même désactivés entre-temps.
+fn universe_pool(tx: &Transaction, room: &Room, taken: &[i64]) -> AppResult<Vec<i64>> {
+    let (cosmos, cosmos_filter) = cosmos_filter(room);
+    tx.all(
+        &format!(
+            "SELECT u.id FROM universes u
+             WHERE (u.id IN ({}) {cosmos_filter}) OR u.id IN (SELECT value FROM json_each(?1)) ORDER BY u.id",
+            playable_universes_sql()
+        ),
+        (serde_json::to_string(taken).expect("json"), cosmos),
+        |r| r.get(0),
+    )
+}
+
+/// Cosmos du salon (paramètre `?2`) et condition SQL sur `universes u` : le cosmos
+/// imposé, ou en mode aléatoire les cosmos activés et les univers sans cosmos.
+fn cosmos_filter(room: &Room) -> (Option<i64>, &'static str) {
+    if room.game_mode == "cosmos" {
+        (room.cosmos_id, "AND u.cosmos_id IS ?2")
+    } else {
+        (None, "AND ?2 IS ?2 AND (u.cosmos_id IS NULL OR u.cosmos_id IN (SELECT id FROM cosmos WHERE is_enabled = 1))")
+    }
 }
 
 /// Univers + personnages de chaque équipe, sans rien écrire.
@@ -144,12 +172,7 @@ fn draw_characters(tx: &Transaction, teams: &[Vec<i64>], room: &Room, excluded: 
 fn resolve_universes(tx: &Transaction, teams: usize, room: &Room, excluded: &[i64], taken: &[i64]) -> AppResult<Vec<(i64, String)>> {
     let excluded_json = serde_json::to_string(excluded).expect("json");
     let taken_json = serde_json::to_string(taken).expect("json");
-    let cosmos = (room.game_mode == "cosmos").then_some(room.cosmos_id).flatten();
-    let cosmos_filter = if room.game_mode == "cosmos" {
-        "AND u.cosmos_id IS ?2"
-    } else {
-        "AND ?2 IS ?2 AND (u.cosmos_id IS NULL OR u.cosmos_id IN (SELECT id FROM cosmos WHERE is_enabled = 1))"
-    };
+    let (cosmos, cosmos_filter) = cosmos_filter(room);
     let picked = tx.all(
         &format!(
             "SELECT u.id, u.name FROM universes u
@@ -406,6 +429,7 @@ pub fn show(c: &impl Q, env: &Env, game_id: i64) -> AppResult<Out> {
         "settings": {
             "reveal_to_eliminated": room.as_ref().is_some_and(|r| r.reveal_to_eliminated),
             "best_question_vote": room.as_ref().is_some_and(|r| r.best_question_vote),
+            "show_universes": room.as_ref().is_some_and(|r| r.show_universes),
         },
         "question_votes": question_votes,
         "accepted_player_ids": accepted,
@@ -416,6 +440,23 @@ pub fn show(c: &impl Q, env: &Env, game_id: i64) -> AppResult<Out> {
         "current_round": current.map(|r| json!({ "id": r.id, "number": r.number, "current_player_id": r.current_player_id })),
         "actions": journal.into_iter().map(|(_, _, v)| v).collect::<Vec<_>>(),
     })))
+}
+
+/// GET /games/{game}/universes — « Univers à investiguer » : fiches des univers que
+/// le tirage pouvait donner, sans dire lesquels sont en jeu (liste figée au tirage,
+/// triée par nom). Vide si l'hôte a désactivé l'option.
+pub fn universes(c: &impl Q, env: &Env, game_id: i64) -> AppResult<Out> {
+    let g = game_or_404(c, game_id)?;
+    let shown = game_room(c, &g)?.is_some_and(|r| r.show_universes);
+    let list = c.all(
+        &format!(
+            "SELECT {UNIVERSE_SHEET_COLS} FROM universes u
+             WHERE ?2 AND u.id IN (SELECT value FROM json_each((SELECT universe_ids FROM games WHERE id = ?1))) ORDER BY u.name"
+        ),
+        (g.id, shown),
+        |r| universe_sheet_row(env, r),
+    )?;
+    Ok(Out::ok(json!({ "universes": list })))
 }
 
 /// Univers d'un personnage : (nom de l'univers, nom du cosmos).
@@ -493,4 +534,50 @@ pub fn reveal(c: &impl Q, env: &Env, game_id: i64, input: &Input) -> AppResult<O
         out.push(json!({ "id": id, "universe": universe, "cosmos": cosmos, "is_orphan": members[0].is_orphan, "players": players }));
     }
     Ok(Out::ok(json!({ "binomes": out })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn room(game_mode: &str, cosmos_id: Option<i64>) -> Room {
+        Room {
+            id: 1,
+            code: "ABCDEF".into(),
+            is_locked: false,
+            max_players: 12,
+            game_mode: game_mode.into(),
+            cosmos_id,
+            reveal_to_eliminated: true,
+            best_question_vote: true,
+            show_universes: true,
+            created_by: 1,
+        }
+    }
+
+    /// « Univers à investiguer » : tous les univers tirables, rien d'autre.
+    #[test]
+    fn universe_pool_lists_every_drawable_universe() {
+        let mut c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE cosmos (id INTEGER PRIMARY KEY, is_enabled INTEGER);
+             CREATE TABLE universes (id INTEGER PRIMARY KEY, cosmos_id INTEGER);
+             CREATE TABLE disabled_binomes (universe_id INTEGER, level_affectation INTEGER);
+             CREATE TABLE characters (id INTEGER PRIMARY KEY, universe_id INTEGER, level_affectation INTEGER, verif_manual INTEGER, hidden INTEGER);
+             INSERT INTO cosmos VALUES (1, 1), (2, 0);
+             INSERT INTO universes VALUES (10, 1), (11, 1), (12, 1), (13, 1), (20, 2), (30, NULL);
+             -- 10, 11 : jouables ; 12 : un seul personnage relu ; 13 : binôme désactivé
+             INSERT INTO characters (universe_id, level_affectation, verif_manual, hidden) VALUES
+                 (10, 1, 1, 0), (10, 1, 1, 0), (11, 1, 1, 0), (11, 1, 1, 0), (12, 1, 1, 0), (12, 1, 0, 0),
+                 (13, 1, 1, 0), (13, 1, 1, 0), (20, 1, 1, 0), (20, 1, 1, 0), (30, 1, 1, 0), (30, 1, 1, 0);
+             INSERT INTO disabled_binomes VALUES (13, 1);",
+        )
+        .unwrap();
+        let tx = c.transaction().unwrap();
+        assert_eq!(universe_pool(&tx, &room("cosmos", Some(1)), &[]).unwrap(), vec![10, 11]);
+        // Retirage : l'univers d'un binôme exclu reste listé, même désactivé depuis
+        assert_eq!(universe_pool(&tx, &room("cosmos", Some(1)), &[13]).unwrap(), vec![10, 11, 13]);
+        // Aléatoire : cosmos activés et univers sans cosmos
+        assert_eq!(universe_pool(&tx, &room("random", None), &[]).unwrap(), vec![10, 11, 30]);
+    }
 }

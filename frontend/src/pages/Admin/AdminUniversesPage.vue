@@ -7,25 +7,38 @@ import UniverseSheet from '../../components/universe/UniverseSheet.vue'
 import ImageDropzone from '../../components/cropper/ImageDropzone.vue'
 import ImageCropperModal from '../../components/cropper/ImageCropperModal.vue'
 
-// Fiches de présentation des univers (un cosmos : Disney, Films saga…) : nom,
-// image 16/9, courte présentation. Montrées aux joueurs dans le salon (choix du
-// cosmos) et dans les règles (« Univers jouables »), pour les cosmos activés.
+// Deux sortes de fiches, même formulaire :
+//  - cosmos (Disney, Films saga…) : image 16/9 et présentation, montrées dans le salon
+//    et dans les règles (« Univers jouables ») pour les cosmos activés ;
+//  - univers (Le Roi Lion, Matrix…) : image ronde, bannière 16/9 et présentation, montrées
+//    pendant la partie (« Les univers à investiguer »). Tout y est facultatif.
 
 const DESCRIPTION_MIN = 10
 const DESCRIPTION_MAX = 600
 
+// Images d'une fiche : champ de l'API → recadrage et taille enregistrée.
+const IMAGES = {
+  icon: { ratio: 1, width: 192, height: 192 },
+  image: { ratio: 16 / 9, width: 960, height: 540 },
+}
+
+const kind = ref('cosmos') // 'cosmos' | 'universe'
 const cosmos = ref([])
+const universes = ref([])
+const cosmosFilter = ref(null) // univers : id du cosmos affiché, null = tous
 const loading = ref(true)
 const error = ref(null)
 const success = ref(null)
 
 // Fiche en cours d'édition (une seule à la fois)
 const editingId = ref(null)
-const form = reactive({ description: '', imageFile: null, imagePreview: null, removeImage: false })
+const emptyImage = () => ({ file: null, preview: null, remove: false })
+const form = reactive({ description: '', icon: emptyImage(), image: emptyImage() })
 const saving = ref(false)
 
 // Recadrage de l'image choisie
 const cropSrc = ref(null)
+const cropField = ref('image')
 const showCropper = ref(false)
 
 // Suppression
@@ -36,40 +49,72 @@ const showConfirm = computed({
   set: (v) => { if (!v) confirmTarget.value = null },
 })
 
-// Cosmos activés d'abord (ceux que voient les joueurs), puis par nom.
+const isUniverse = computed(() => kind.value === 'universe')
+
+// Montrée aux joueurs : cosmos activé, ou univers ayant un binôme jouable.
+const isActive = (item) => (isUniverse.value ? item.is_playable : item.is_enabled)
+
+// Cosmos activés d'abord, puis par nom.
 const sortedCosmos = computed(() =>
   [...cosmos.value].sort((a, b) => (b.is_enabled - a.is_enabled) || a.name.localeCompare(b.name, 'fr')),
 )
 
-const editing = computed(() => cosmos.value.find((c) => c.id === editingId.value) ?? null)
+// Fiches montrées aux joueurs d'abord, puis par nom.
+const items = computed(() => {
+  if (!isUniverse.value) return sortedCosmos.value
+  return universes.value
+    .filter((u) => cosmosFilter.value === null || u.cosmos_id === cosmosFilter.value)
+    .sort((a, b) => (b.is_playable - a.is_playable) || a.name.localeCompare(b.name, 'fr'))
+})
+
+const isComplete = (u) => !!(u.description && u.icon && u.image)
+const playableItems = computed(() => items.value.filter((u) => u.is_playable))
+const completeCount = computed(() => playableItems.value.filter(isComplete).length)
+
+const editing = computed(() => items.value.find((c) => c.id === editingId.value) ?? null)
 
 const descriptionLength = computed(() => form.description.trim().length)
-const descriptionValid = computed(() => descriptionLength.value >= DESCRIPTION_MIN && descriptionLength.value <= DESCRIPTION_MAX)
+const descriptionValid = computed(() =>
+  (isUniverse.value && descriptionLength.value === 0)
+  || (descriptionLength.value >= DESCRIPTION_MIN && descriptionLength.value <= DESCRIPTION_MAX),
+)
 
 // Aperçu en direct de la fiche telle que la verront les joueurs.
+const previewOf = (field) => (form[field].remove ? null : (form[field].preview || editing.value?.[field] || null))
 const preview = computed(() => {
   if (!editing.value) return null
   return {
     name: editing.value.name,
     description: form.description.trim() || null,
-    image: form.removeImage ? null : (form.imagePreview || editing.value.image),
+    image: previewOf('image'),
   }
 })
 
 function hasSheet(c) {
-  return !!c.description || !!c.image
+  return !!c.description || !!c.image || !!c.icon
 }
 
 async function load() {
   loading.value = true
   error.value = null
   try {
-    const { data } = await characterService.listCosmos()
-    cosmos.value = data.cosmos ?? []
+    const [c, u] = await Promise.all([characterService.listCosmos(), characterService.listUniverses()])
+    cosmos.value = c.data.cosmos ?? []
+    universes.value = u.data.universes ?? []
   } catch (e) {
     error.value = e.response?.data?.message || 'Impossible de charger les univers.'
   } finally {
     loading.value = false
+  }
+}
+
+function showKind(k) {
+  if (kind.value === k) return
+  cancelEdit()
+  kind.value = k
+  // Par défaut, les univers d'un cosmos que les joueurs peuvent choisir.
+  if (isUniverse.value && cosmosFilter.value === null) {
+    cosmosFilter.value = sortedCosmos.value.find((c) => c.is_enabled && c.universes_count > 0)?.id ?? null
   }
 }
 
@@ -78,61 +123,69 @@ function flash(message) {
   setTimeout(() => (success.value = null), 3000)
 }
 
-function revokePreview() {
-  if (form.imagePreview) URL.revokeObjectURL(form.imagePreview)
-  form.imagePreview = null
+function resetImages() {
+  for (const field of Object.keys(IMAGES)) {
+    if (form[field].preview) URL.revokeObjectURL(form[field].preview)
+    form[field] = emptyImage()
+  }
 }
 
 function startEdit(c) {
-  revokePreview()
+  resetImages()
   editingId.value = c.id
   form.description = c.description ?? ''
-  form.imageFile = null
-  form.removeImage = false
   error.value = null
 }
 
 function cancelEdit() {
-  revokePreview()
+  resetImages()
   editingId.value = null
 }
 
-function onFile(file) {
+function onFile(field, file) {
   if (cropSrc.value) URL.revokeObjectURL(cropSrc.value)
+  cropField.value = field
   cropSrc.value = URL.createObjectURL(file)
   showCropper.value = true
 }
 
 function onCropped(file) {
-  revokePreview()
-  form.imageFile = file
-  form.imagePreview = URL.createObjectURL(file)
-  form.removeImage = false
+  const target = form[cropField.value]
+  if (target.preview) URL.revokeObjectURL(target.preview)
+  Object.assign(target, { file, preview: URL.createObjectURL(file), remove: false })
 }
 
-function removeImage() {
-  revokePreview()
-  form.imageFile = null
-  form.removeImage = true
+function removeImage(field) {
+  if (form[field].preview) URL.revokeObjectURL(form[field].preview)
+  form[field] = { ...emptyImage(), remove: true }
 }
 
-function applySheet(sheet) {
-  const c = cosmos.value.find((x) => x.id === sheet.id)
-  if (c) Object.assign(c, { description: sheet.description, image: sheet.image })
+function applySheet(list, sheet) {
+  const c = list.find((x) => x.id === sheet.id)
+  if (c) Object.assign(c, sheet)
 }
 
 async function save() {
   if (!editing.value || saving.value || !descriptionValid.value) return
   saving.value = true
   error.value = null
+  const payload = {
+    description: form.description.trim(),
+    iconFile: form.icon.file,
+    imageFile: form.image.file,
+    removeIcon: form.icon.remove,
+    removeImage: form.image.remove,
+  }
   try {
-    const { data } = await adminService.saveCosmosSheet(editing.value.id, {
-      description: form.description.trim(),
-      imageFile: form.imageFile,
-      removeImage: form.removeImage,
-    })
-    applySheet(data.cosmos)
-    flash(data.message)
+    if (isUniverse.value) {
+      const { data } = await adminService.saveUniverseSheet(editing.value.id, payload)
+      applySheet(universes.value, data.universe)
+      flash(data.message)
+    } else {
+      const { data } = await adminService.saveCosmosSheet(editing.value.id, payload)
+      applySheet(cosmos.value, data.cosmos)
+      flash(data.message)
+    }
     cancelEdit()
   } catch (e) {
     const errors = e.response?.data?.errors
@@ -148,9 +201,15 @@ async function confirmDelete() {
   deleting.value = true
   error.value = null
   try {
-    const { data } = await adminService.deleteCosmosSheet(c.id)
-    applySheet(data.cosmos)
-    flash(data.message)
+    if (isUniverse.value) {
+      const { data } = await adminService.saveUniverseSheet(c.id, { removeIcon: true, removeImage: true })
+      applySheet(universes.value, data.universe)
+      flash(`Fiche « ${c.name} » supprimée.`)
+    } else {
+      const { data } = await adminService.deleteCosmosSheet(c.id)
+      applySheet(cosmos.value, data.cosmos)
+      flash(data.message)
+    }
     if (editingId.value === c.id) cancelEdit()
     confirmTarget.value = null
   } catch (e) {
@@ -162,7 +221,7 @@ async function confirmDelete() {
 
 onMounted(load)
 onUnmounted(() => {
-  revokePreview()
+  resetImages()
   if (cropSrc.value) URL.revokeObjectURL(cropSrc.value)
 })
 </script>
@@ -170,14 +229,36 @@ onUnmounted(() => {
 <template>
   <BContainer class="admin-universes py-4">
     <h1 class="page-title">Fiches univers</h1>
-    <p class="page-subtitle">
-      Courte présentation de chaque univers (cosmos) : nom, image et quelques
+
+    <div class="kind-toggle" role="group" aria-label="Fiches à modifier">
+      <button type="button" class="kind-toggle__btn" :class="{ 'is-active': !isUniverse }" :aria-pressed="!isUniverse" @click="showKind('cosmos')">
+        Cosmos
+      </button>
+      <button type="button" class="kind-toggle__btn" :class="{ 'is-active': isUniverse }" :aria-pressed="isUniverse" @click="showKind('universe')">
+        Univers
+      </button>
+    </div>
+
+    <p v-if="!isUniverse" class="page-subtitle">
+      Courte présentation de chaque cosmos (Disney, Films saga…) : nom, image et quelques
       lignes pour que les joueurs sachent jusqu'où chercher. Elle s'affiche dans
       le salon quand l'hôte choisit un cosmos et dans les règles, rubrique
       « Univers jouables » — seulement pour les cosmos activés (onglet Parties).
     </p>
+    <p v-else class="page-subtitle">
+      Univers d'un cosmos (Le Roi Lion, Matrix…), montrés pendant la partie dans « Les univers
+      à investiguer » : l'image ronde, puis la bannière et la description au clic. Seuls les
+      univers ayant au moins un binôme jouable y apparaissent. Ne cite pas les personnages du
+      jeu dans la description.
+    </p>
 
     <div class="toolbar">
+      <select v-if="isUniverse" v-model="cosmosFilter" class="input cosmos-filter" aria-label="Cosmos affiché" @change="cancelEdit">
+        <option :value="null">Tous les cosmos</option>
+        <option v-for="c in sortedCosmos" :key="c.id" :value="c.id">
+          {{ c.name }} ({{ c.universes_count }}){{ c.is_enabled ? '' : ' — désactivé' }}
+        </option>
+      </select>
       <button type="button" class="cabinet-btn cabinet-btn--ghost cabinet-btn--sm" :disabled="loading" @click="load">
         <i class="fa-solid fa-rotate-right"></i> Rafraîchir
       </button>
@@ -186,21 +267,38 @@ onUnmounted(() => {
     <p v-if="error" class="alert-line alert-line--error">{{ error }}</p>
     <p v-if="success" class="alert-line alert-line--success">{{ success }}</p>
     <p v-if="loading" class="muted">Chargement…</p>
-    <p v-else-if="cosmos.length === 0" class="muted">Aucun cosmos pour le moment (création : onglet Binômes).</p>
+    <p v-else-if="items.length === 0" class="muted">
+      {{ isUniverse ? 'Aucun univers dans ce cosmos' : 'Aucun cosmos pour le moment' }} (création : onglet Binômes).
+    </p>
+    <p v-else-if="isUniverse" class="muted">
+      {{ completeCount }} / {{ playableItems.length }} fiche{{ playableItems.length > 1 ? 's' : '' }}
+      complète{{ playableItems.length > 1 ? 's' : '' }} parmi les univers jouables
+    </p>
 
-    <ul v-else class="universe-list">
-      <li v-for="c in sortedCosmos" :key="c.id" class="universe-item" :class="{ 'is-editing': editingId === c.id }">
+    <ul v-if="!loading && items.length" class="universe-list">
+      <li v-for="c in items" :key="c.id" class="universe-item" :class="{ 'is-editing': editingId === c.id }">
         <div class="universe-row">
-          <span class="universe-thumb">
-            <img v-if="c.image" :src="c.image" alt="" loading="lazy" />
+          <span class="universe-thumb" :class="{ 'universe-thumb--round': isUniverse }">
+            <img v-if="isUniverse ? c.icon : c.image" :src="isUniverse ? c.icon : c.image" alt="" loading="lazy" />
             <i v-else class="fa-solid fa-earth-europe" aria-hidden="true"></i>
           </span>
           <div class="universe-info">
             <span class="universe-name">{{ c.name }}</span>
             <span class="universe-tags">
-              <span class="tag" :class="c.is_enabled ? 'tag--on' : 'tag--off'">{{ c.is_enabled ? 'Activé' : 'Désactivé' }}</span>
-              <span class="tag" :class="hasSheet(c) ? 'tag--on' : 'tag--off'">{{ hasSheet(c) ? 'Fiche' : 'Sans fiche' }}</span>
-              <span v-if="hasSheet(c) && !c.image" class="tag tag--off">Sans image</span>
+              <template v-if="isUniverse">
+                <span class="tag" :class="isActive(c) ? 'tag--on' : 'tag--off'">{{ isActive(c) ? 'Jouable' : 'Non jouable' }}</span>
+                <span v-if="isComplete(c)" class="tag tag--on">Fiche complète</span>
+                <template v-else>
+                  <span v-if="!c.icon" class="tag tag--off">Sans image ronde</span>
+                  <span v-if="!c.image" class="tag tag--off">Sans bannière</span>
+                  <span v-if="!c.description" class="tag tag--off">Sans description</span>
+                </template>
+              </template>
+              <template v-else>
+                <span class="tag" :class="isActive(c) ? 'tag--on' : 'tag--off'">{{ isActive(c) ? 'Activé' : 'Désactivé' }}</span>
+                <span class="tag" :class="hasSheet(c) ? 'tag--on' : 'tag--off'">{{ hasSheet(c) ? 'Fiche' : 'Sans fiche' }}</span>
+                <span v-if="hasSheet(c) && !c.image" class="tag tag--off">Sans image</span>
+              </template>
             </span>
           </div>
           <div v-if="editingId !== c.id" class="universe-actions">
@@ -222,28 +320,41 @@ onUnmounted(() => {
 
         <!-- Édition -->
         <form v-if="editingId === c.id" class="sheet-form" @submit.prevent="save">
-          <label class="field-label" :for="`sheet-desc-${c.id}`">Présentation</label>
+          <label class="field-label" :for="`sheet-desc-${c.id}`">
+            Présentation <span v-if="isUniverse" class="muted">(facultative)</span>
+          </label>
           <textarea
               :id="`sheet-desc-${c.id}`"
               v-model="form.description"
               class="input textarea"
               rows="5"
               :maxlength="DESCRIPTION_MAX"
-              placeholder="Ex : les grands classiques que tout le monde connaît, rien de confidentiel…"
+              :placeholder="isUniverse
+                ? 'Ex : film d’animation de 1994, dans la savane africaine…'
+                : 'Ex : les grands classiques que tout le monde connaît, rien de confidentiel…'"
           ></textarea>
           <span class="counter" :class="{ 'is-bad': form.description.trim() && !descriptionValid }">
             {{ descriptionLength }} / {{ DESCRIPTION_MAX }} caractères (au moins {{ DESCRIPTION_MIN }})
           </span>
 
-          <span class="field-label">Image <span class="muted">(facultative, recadrée en 16/9)</span></span>
-          <ImageDropzone hint="PNG, JPG, GIF ou WEBP — recadrage 16/9 à l’étape suivante" :disabled="saving" @file="onFile" />
-          <button
-              v-if="!form.removeImage && (form.imagePreview || c.image)"
-              type="button"
-              class="cabinet-btn cabinet-btn--ghost cabinet-btn--sm remove-image"
-              @click="removeImage"
-          >
-            <i class="fa-solid fa-image"></i> Retirer l'image
+          <template v-if="isUniverse">
+            <span class="field-label">Image ronde <span class="muted">(recadrée en carré, montrée en cercle)</span></span>
+            <div class="icon-field">
+              <span class="universe-thumb universe-thumb--round universe-thumb--large">
+                <img v-if="previewOf('icon')" :src="previewOf('icon')" alt="Aperçu de l'image ronde" />
+                <i v-else class="fa-solid fa-earth-europe" aria-hidden="true"></i>
+              </span>
+              <ImageDropzone class="icon-field__drop" :disabled="saving" @file="onFile('icon', $event)" />
+            </div>
+            <button v-if="previewOf('icon')" type="button" class="cabinet-btn cabinet-btn--ghost cabinet-btn--sm remove-image" @click="removeImage('icon')">
+              <i class="fa-solid fa-image"></i> Retirer l'image ronde
+            </button>
+          </template>
+
+          <span class="field-label">{{ isUniverse ? 'Bannière' : 'Image' }} <span class="muted">(facultative, recadrée en 16/9)</span></span>
+          <ImageDropzone hint="PNG, JPG, GIF ou WEBP — recadrage 16/9 à l’étape suivante" :disabled="saving" @file="onFile('image', $event)" />
+          <button v-if="previewOf('image')" type="button" class="cabinet-btn cabinet-btn--ghost cabinet-btn--sm remove-image" @click="removeImage('image')">
+            <i class="fa-solid fa-image"></i> {{ isUniverse ? 'Retirer la bannière' : "Retirer l'image" }}
           </button>
 
           <span class="field-label">Aperçu</span>
@@ -266,17 +377,18 @@ onUnmounted(() => {
     <ImageCropperModal
         v-model="showCropper"
         :image-src="cropSrc"
-        :aspect-ratio="16 / 9"
-        :output-size="960"
-        :output-height="540"
+        :aspect-ratio="IMAGES[cropField].ratio"
+        :output-size="IMAGES[cropField].width"
+        :output-height="IMAGES[cropField].height"
         :quality="0.85"
         @cropped="onCropped"
     />
 
     <BModal v-model="showConfirm" title="Supprimer la fiche" no-footer class="arcade-modal">
       <p class="text-center">
-        Supprimer la fiche de <strong>{{ confirmTarget?.name }}</strong> (présentation et image) ?
-        Le cosmos lui-même n'est pas touché.
+        Supprimer la fiche de <strong>{{ confirmTarget?.name }}</strong>
+        ({{ isUniverse ? 'description et images' : 'présentation et image' }}) ?
+        {{ isUniverse ? "L'univers lui-même et ses personnages ne sont pas touchés." : "Le cosmos lui-même n'est pas touché." }}
       </p>
       <div class="text-center mt-3 confirm-actions">
         <button type="button" class="cabinet-btn cabinet-btn--danger cabinet-btn--sm" :disabled="deleting" @click="confirmDelete">
@@ -307,10 +419,48 @@ onUnmounted(() => {
   margin-bottom: 1rem;
 }
 
+.kind-toggle {
+  display: flex;
+  gap: 0.4rem;
+  margin-bottom: 0.75rem;
+}
+
+.kind-toggle__btn {
+  flex: 1 1 0;
+  min-height: 44px;
+  border: 2px solid var(--arcade-blue-grey);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--arcade-beige);
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.kind-toggle__btn.is-active {
+  background: var(--arcade-blue-grey);
+  border-color: var(--arcade-gold);
+}
+
 .toolbar {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
+  gap: 0.5rem;
   margin-bottom: 0.75rem;
+}
+
+.toolbar .cabinet-btn {
+  margin: 0;
+}
+
+.toolbar .cosmos-filter {
+  flex: 1 1 180px;
+  min-height: 44px;
+}
+
+.cosmos-filter option {
+  background: var(--arcade-dark-2);
 }
 
 .muted {
@@ -371,6 +521,31 @@ onUnmounted(() => {
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+
+.universe-thumb--round {
+  width: 48px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+}
+
+.universe-thumb--round img {
+  object-fit: cover;
+}
+
+.universe-thumb--large {
+  width: 72px;
+}
+
+.icon-field {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.icon-field__drop {
+  flex: 1 1 0;
+  min-width: 0;
 }
 
 .universe-info {

@@ -126,6 +126,19 @@ try {
     }
     ok(myTurn.filter((n) => n > 0).length === 1, `round 1 lancé chez tous, un seul joueur a la main (round.started) [${myTurn}]`)
 
+    // ── Univers à investiguer (option de l'hôte, active par défaut) ────────
+    await Promise.all(pages.map((p) => p.locator('.universe-dot').first().waitFor({ timeout: 8000 })))
+    const seenUniverses = await Promise.all(pages.map((p) => p.locator('.universe-dot').evaluateAll((els) => els.map((e) => e.getAttribute('aria-label')).join('|'))))
+    const settingsNow = (await ctx.api.get(`/rooms/:room`, { params: { room: session.roomId }, expect: 200 })).data.room
+    const expectedCount = settingsNow.game_mode === 'cosmos' ? enabled.cosmos.find((c) => c.id === settingsNow.cosmos_id).playable_universe_count : null
+    const shownCount = seenUniverses[0].split('|').length
+    ok(new Set(seenUniverses).size === 1 && (expectedCount === null || shownCount === expectedCount), `univers à investiguer : même liste chez les 4 joueurs, tous les univers jouables du cosmos (${shownCount})`)
+    await host.locator('.universe-dot').first().click()
+    await modal(host).locator('.universe-sheet__name').waitFor({ timeout: 8000 })
+    ok(seenUniverses[0].startsWith(`Voir l'univers ${await modal(host).locator('.universe-sheet__name').innerText()}`), 'univers à investiguer : un clic ouvre la fiche de l\'univers')
+    await modal(host).locator('.btn-close').click()
+    await modal(host).waitFor({ state: 'hidden', timeout: 8000 })
+
     // ── Redémarrage du serveur en pleine partie ────────────────────────────
     execSync(`docker restart ${process.env.RESTART_CONTAINER ?? 'binome_rust_test'}`, { stdio: 'ignore' })
     await Promise.all(pages.map((p) => p.getByText(/Connexion perdue/).first().waitFor({ timeout: 15_000 }).catch(() => null)))
@@ -208,6 +221,23 @@ try {
     const on = settingsOn.data.binomes.find((b) => b.universe_id === off?.universe_id && b.level_affectation === off?.level_affectation)
     ok(off?.is_enabled === false && on?.is_enabled === true && binomesWidth <= 320,
         `admin : un binôme se désactive puis se réactive depuis l'onglet Binômes (${label[1]} niv. ${label[2]}, ${binomesWidth} px)`)
+
+    // ── Onglet Univers : fiche d'un univers (image ronde recadrée, description) ─
+    await admin.goto(`${base}/admin/univers`)
+    await admin.locator('.kind-toggle__btn', { hasText: 'Univers' }).click()
+    const sheetItem = admin.locator('.universe-item').first()
+    const sheetName = await sheetItem.locator('.universe-name').innerText()
+    await sheetItem.getByRole('button', { name: /créer la fiche|modifier/i }).click()
+    await sheetItem.locator('.icon-field input[type=file]').setInputFiles(new URL('./fixtures/square-512.jpg', import.meta.url).pathname)
+    await modal(admin).locator('.cropper-crop-box').waitFor({ timeout: 8000 })
+    await modal(admin).getByRole('button', { name: 'Valider le cadrage' }).click()
+    await sheetItem.locator('.icon-field img').waitFor({ timeout: 8000 })
+    await sheetItem.locator('textarea').fill('Univers décrit par le banc navigateur.')
+    await sheetItem.getByRole('button', { name: 'Enregistrer' }).click()
+    await admin.locator('.alert-line--success').waitFor({ timeout: 8000 })
+    const universSheet = (await ctx.api.get('/universes', { admin: true, expect: 200 })).data.universes.find((u) => u.name === sheetName)
+    const universWidth = await admin.evaluate(() => document.documentElement.scrollWidth)
+    ok(universSheet.icon && universSheet.description === 'Univers décrit par le banc navigateur.' && universWidth <= 320, `admin : fiche de l'univers « ${sheetName} » créée depuis l'onglet Univers (${universWidth} px)`)
 
     await admin.goto(`${base}/admin/players`)
     await admin.locator('.player-status').first().waitFor({ timeout: 8000 })

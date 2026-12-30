@@ -35,6 +35,7 @@ const MIGRATIONS: &[(i64, &str)] = &[
     (11, include_str!("../migrations/0011_fin_par_admin.sql")),
     (12, include_str!("../migrations/0012_emojis_prives.sql")),
     (13, include_str!("../migrations/0013_scores_uniques.sql")),
+    (14, include_str!("../migrations/0014_univers_a_investiguer.sql")),
 ];
 const READERS: usize = 4;
 
@@ -299,7 +300,11 @@ mod tests {
 
         let db = Db::open(&path).unwrap();
         db.with_writer(|c| {
-            assert_eq!(c.one::<i64>("PRAGMA user_version", [])?, 13);
+            assert_eq!(c.one::<i64>("PRAGMA user_version", [])?, 14);
+            // Migration 14 : option active pour les salons existants, aucune liste d'univers
+            // inventée pour les parties d'avant
+            assert_eq!(c.one::<i64>("SELECT show_universes FROM rooms WHERE id = 7", [])?, 1);
+            assert_eq!(c.one::<Option<String>>("SELECT universe_ids FROM games WHERE id = 41", [])?, None);
             // Migration 13 : doublon de score (partie terminée deux fois) retiré, la
             // première ligne reste ; un nouveau doublon est refusé par la base
             assert_eq!(c.one::<i64>("SELECT COUNT(*) FROM game_stats WHERE game_id = 41", [])?, 1);
@@ -341,7 +346,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(db.check().unwrap().contains("version du schéma : 13"));
+        assert!(db.check().unwrap().contains("version du schéma : 14"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

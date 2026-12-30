@@ -99,6 +99,8 @@ const enabledModes = ref(['random', 'cosmos'])
 // Options pour les joueurs éliminés (actives par défaut côté serveur)
 const revealToEliminated = ref(true)     // vue omnisciente
 const bestQuestionVote = ref(true)       // vote « meilleure question du round »
+// Pendant la partie : univers possibles montrés à tous (active par défaut)
+const showGameUniverses = ref(true)
 const savingSettings = ref(false)
 
 // Un joueur surnuméraire forme quand même une « équipe » : il consomme son
@@ -218,6 +220,7 @@ async function handleUpdateSettings() {
       cosmosId: gameMode.value === 'cosmos' ? cosmosId.value : null,
       revealToEliminated: revealToEliminated.value,
       bestQuestionVote: bestQuestionVote.value,
+      showUniverses: showGameUniverses.value,
     })
   } catch (e) {
     error.value = e.response?.data?.message || 'Erreur lors de la mise à jour du mode de jeu.'
@@ -294,6 +297,7 @@ async function refreshRoom(id) {
   cosmosId.value = room.cosmos_id ?? null
   revealToEliminated.value = room.reveal_to_eliminated ?? true
   bestQuestionVote.value = room.best_question_vote ?? true
+  showGameUniverses.value = room.show_universes ?? true
   maxPlayers.value = room.max_players ?? MAX_PLAYERS
   isLocked.value = !!room.is_locked
 }
@@ -361,6 +365,7 @@ async function restoreSession() {
     cosmosId.value = res.data.room.cosmos_id ?? null
     revealToEliminated.value = res.data.room.reveal_to_eliminated ?? true
     bestQuestionVote.value = res.data.room.best_question_vote ?? true
+    showGameUniverses.value = res.data.room.show_universes ?? true
     maxPlayers.value = res.data.room.max_players ?? MAX_PLAYERS
     isLocked.value = !!res.data.room.is_locked
 
@@ -509,6 +514,7 @@ function initLobby(id) {
       cosmosId.value = data.cosmos_id ?? null
       revealToEliminated.value = data.reveal_to_eliminated ?? true
       bestQuestionVote.value = data.best_question_vote ?? true
+      showGameUniverses.value = data.show_universes ?? true
     },
     onGameStarted: (data) => enterGame(data.game_id),
     onError: () => {
@@ -576,6 +582,7 @@ const handleCreateGame = async () => {
     cosmosId.value = null
     revealToEliminated.value = true
     bestQuestionVote.value = true
+    showGameUniverses.value = true
     isLocked.value = false
     players.value = [{
       id: res.data.player.id,
@@ -618,6 +625,7 @@ const handleJoinGame = async () => {
     cosmosId.value = res.data.room.cosmos_id ?? null
     revealToEliminated.value = res.data.room.reveal_to_eliminated ?? true
     bestQuestionVote.value = res.data.room.best_question_vote ?? true
+    showGameUniverses.value = res.data.room.show_universes ?? true
     maxPlayers.value = res.data.room.max_players ?? MAX_PLAYERS
     // Un membre qui revient (hôte compris) peut trouver son salon verrouillé :
     // verrou et hôte sont relus au premier abonnement (refreshRoom)
@@ -1055,6 +1063,24 @@ const getGameStatusClass = (s) => s === 'in_progress' ? 'text-danger' : 'text-su
                     class="mode-cosmos__sheet"
                 />
               </template>
+
+              <!-- Aide commune : où chercher, sans dire quels univers sont en jeu -->
+              <h5 class="roster__title eliminated-options__title">Pendant la partie</h5>
+              <div v-if="canLead" class="mode-toggle eliminated-options">
+                <button
+                    type="button"
+                    class="mode-toggle__btn"
+                    :class="{ 'is-active': showGameUniverses }"
+                    :aria-pressed="showGameUniverses"
+                    @click="showGameUniverses = !showGameUniverses; handleUpdateSettings()"
+                >
+                  <i class="fa-solid fa-magnifying-glass"></i> Univers à investiguer
+                </button>
+              </div>
+              <p class="mode-readonly eliminated-options__hint">
+                <template v-if="showGameUniverses">🔎 Tout le monde voit les univers possibles, sans savoir lesquels sont en jeu.</template>
+                <template v-else>Les univers possibles ne sont pas montrés.</template>
+              </p>
 
               <!-- Joueurs éliminés : de quoi les occuper jusqu'à la fin -->
               <h5 class="roster__title eliminated-options__title">Joueurs éliminés</h5>

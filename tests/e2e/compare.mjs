@@ -89,6 +89,13 @@ const ACCEPTED = [
     /^CHAMP EN TROP +event reaction\.sent @game +\$\.reaction\.is_public /,
     /^NOUVEAU +PATCH \/api\/reactions\/:reaction \d{3}$/,
     /^TYPE +(PATCH \/api\/admin\/reactions\/:reaction 200|event reaction\.sent @game) +\$\.reaction\.(created_by|emoji|url): /,
+    // Univers à investiguer (migration 14, 2026-12-30) : option de l'hôte, liste des univers
+    // tirables pendant la partie, fiche de chaque univers (icône, bannière, description).
+    /^CHAMP EN TROP +(GET \/api\/rooms\/:room 200 +\$\.room|POST \/api\/rooms\/join 200 +\$\.room|PATCH \/api\/rooms\/:room\/settings 200 +\$|event room\.settings\.updated @room +\$|GET \/api\/games\/:game 200 +\$\.settings)\.show_universes /,
+    /^CHAMP EN TROP +GET \/api\/universes 200 +\$\.universes\[\]\.(description|icon|image|is_playable) /,
+    /^NOUVEAU +GET \/api\/games\/:game\/universes \d{3}$/,
+    /^NOUVEAU +PUT \/api\/admin\/universes\/:universe\/sheet \d{3}$/,
+    /^NOUVEAU +GET \/api\/universe-(icons|images)\/:universe (200 \[binaire\]|404)$/,
 ]
 const issues = compareCatalogs(strip(load(refName)), strip(load(candName))).filter((i) => !ACCEPTED.some((re) => re.test(i)))
 

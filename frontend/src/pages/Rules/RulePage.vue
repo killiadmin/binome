@@ -50,6 +50,7 @@ export default {
                   ],
                 },
                 "Les joueurs sont regroupés en binômes partageant le même univers (sans le savoir)",
+                "Si l'hôte garde l'option active, la partie affiche « Les univers à investiguer » : tous les univers possibles, qu'un binôme en ait reçu un ou non",
               ],
             },
           ],
