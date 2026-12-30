@@ -206,15 +206,19 @@ par `railway ssh`, contrôle de l'empreinte, effacement de la copie distante, gz
 
 ```bash
 scripts/backup-railway.sh                 # une sauvegarde maintenant (~6 s, ~10 Mo compressée)
-scripts/backup-railway.sh install [HH:MM] # tâche launchd quotidienne (12:30 par défaut ; au réveil si le Mac dormait)
+scripts/backup-railway.sh install         # tâche launchd : un essai toutes les 30 min, une sauvegarde par jour
 scripts/backup-railway.sh status          # dernière réussite + fin du journal (backups/railway/sauvegarde.log)
 scripts/backup-railway.sh uninstall
 ```
 
-Un échec (réseau, jeton `railway login` expiré, contrôle raté) affiche une notification macOS ;
-`railway login` puis relancer le script. Mac éteint toute la journée = pas de sauvegarde ce
-jour-là. Copie hors du Mac : `BINOME_BACKUP_MIRROR=<dossier> scripts/backup-railway.sh install`
-(même rotation dans ce dossier). Contrôle mensuel d'une sauvegarde :
+La tâche ne fait rien si la dernière réussite a moins de 20 h, ni tant que la session est
+verrouillée : en veille, macOS la lance pendant de brefs réveils où le trousseau (clé SSH) est
+verrouillé et la copie coupée. Elle repasse 30 min plus tard. Un échec va dans le journal ; une
+notification macOS s'affiche après 48 h sans réussite (tout de suite si le script est lancé à la
+main) : lire le journal, au besoin `railway login`, puis relancer le script. Mac éteint ou
+verrouillé toute la journée = pas de sauvegarde ce jour-là. Copie hors du Mac :
+`BINOME_BACKUP_MIRROR=<dossier> scripts/backup-railway.sh install` (même rotation dans ce
+dossier). Contrôle mensuel d'une sauvegarde :
 
 ```bash
 mkdir -p /tmp/r && gunzip -c backups/railway/mensuelles/<fichier>.sqlite.gz > /tmp/r/b.sqlite
